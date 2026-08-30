@@ -1,0 +1,46 @@
+[
+  {
+    "id": "investigator",
+    "name": "Investigator Agent",
+    "capabilities": ["diagnose_failure", "map_threatened_commitments"],
+    "tool_scopes": ["get_mission_status", "get_deployment_status", "get_event_history"],
+    "available": true,
+    "capacity": 1,
+    "risk": 0.05,
+    "estimated_minutes": 2.0,
+    "description": "Specialist in root-cause analysis, log inspection, and mapping threatened deadline commitments."
+  },
+  {
+    "id": "repair",
+    "name": "Repair Agent",
+    "capabilities": ["create_repair_work_item", "propose_direct_repair"],
+    "tool_scopes": ["create_or_update_repair_item", "create_or_update_recovery_issue"],
+    "available": true,
+    "capacity": 1,
+    "risk": 0.20,
+    "estimated_minutes": 8.0,
+    "description": "Specialist in hotfix generation and creating controlled repair work items and incident issue tracking."
+  },
+  {
+    "id": "release",
+    "name": "Release Agent",
+    "capabilities": ["rollback_last_good", "run_smoke_check"],
+    "tool_scopes": ["rollback_last_good", "run_smoke_check", "create_or_update_recovery_issue"],
+    "available": true,
+    "capacity": 1,
+    "risk": 0.10,
+    "estimated_minutes": 4.0,
+    "description": "Specialist in controlled rollback to last-good revision, executing automated smoke verification, and release recovery tracking."
+  },
+  {
+    "id": "scope",
+    "name": "Scope Agent",
+    "capabilities": ["remove_optional_scope", "update_release_manifest"],
+    "tool_scopes": ["remove_optional_feature", "create_or_update_recovery_issue"],
+    "available": true,
+    "capacity": 1,
+    "risk": 0.15,
+    "estimated_minutes": 3.0,
+    "description": "Specialist in de-scoping non-critical optional features and adjusting release manifests under deadline."
+  }
+]

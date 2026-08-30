@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Reflex Node — Autonomous Release-Recovery System</title>
+  <style>
+    :root {
+      --bg-dark: #0a0e17;
+      --panel-bg: #121826;
+      --card-bg: #1a2236;
+      --border-color: #2a3650;
+      --text-main: #e2e8f0;
+      --text-muted: #94a3b8;
+      --accent-blue: #3b82f6;
+      --accent-cyan: #06b6d4;
+      --accent-green: #10b981;
+      --accent-red: #ef4444;
+      --accent-amber: #f59e0b;
+      --accent-purple: #8b5cf6;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif; }
+    body { background-color: var(--bg-dark); color: var(--text-main); min-height: 100vh; padding: 16px 24px; font-size: 14px; }
+    
+    /* Header */
+    header { display: flex; justify-content: space-between; align-items: center; padding-bottom: 16px; border-bottom: 1px solid var(--border-color); margin-bottom: 16px; }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand h1 { font-size: 20px; font-weight: 700; letter-spacing: 0.5px; color: #fff; }
+    .badge-track { background: rgba(59, 130, 246, 0.2); color: var(--accent-blue); padding: 4px 10px; border-radius: 9999px; font-size: 12px; font-weight: 600; border: 1px solid rgba(59, 130, 246, 0.4); }
+    .badge-engine { background: rgba(16, 185, 129, 0.15); color: var(--accent-green); padding: 4px 10px; border-radius: 9999px; font-size: 12px; font-weight: 600; border: 1px solid rgba(16, 185, 129, 0.3); }
+    .controls { display: flex; gap: 10px; align-items: center; }
+    button { padding: 8px 16px; border-radius: 6px; font-weight: 600; cursor: pointer; border: none; transition: all 0.2s; font-size: 13px; }
+    .btn-arm { background: var(--accent-blue); color: #fff; box-shadow: 0 0 15px rgba(59, 130, 246, 0.4); }
+    .btn-arm:hover { background: #2563eb; }
+    .btn-restart { background: #334155; color: #cbd5e1; border: 1px solid #475569; }
+    .btn-restart:hover { background: #475569; }
+    .btn-small { padding: 4px 10px; font-size: 11px; border-radius: 4px; }
+    .live-status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--accent-green); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-green); box-shadow: 0 0 8px var(--accent-green); animation: pulse 2s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+    /* Layout Grid */
+    .dashboard-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .full-width { grid-column: 1 / -1; }
+
+    /* Region 1: Mission Strip */
+    .mission-strip { background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 8px; padding: 14px 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; }
+    .mission-stat { display: flex; flex-direction: column; gap: 4px; }
+    .stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); }
+    .stat-val { font-size: 15px; font-weight: 700; color: #fff; }
+    .status-tag { padding: 4px 10px; border-radius: 4px; font-weight: 700; font-size: 13px; text-transform: uppercase; }
+    .tag-GREEN { background: rgba(16, 185, 129, 0.2); color: var(--accent-green); border: 1px solid var(--accent-green); }
+    .tag-THREATENED { background: rgba(239, 68, 68, 0.2); color: var(--accent-red); border: 1px solid var(--accent-red); }
+    .tag-AUCTIONING { background: rgba(245, 158, 11, 0.2); color: var(--accent-amber); border: 1px solid var(--accent-amber); }
+    .tag-EXECUTING { background: rgba(59, 130, 246, 0.2); color: var(--accent-cyan); border: 1px solid var(--accent-cyan); }
+    .tag-VERIFYING { background: rgba(139, 92, 246, 0.2); color: var(--accent-purple); border: 1px solid var(--accent-purple); }
+    .tag-STALE, .tag-REAUCTIONING { background: rgba(245, 158, 11, 0.25); color: var(--accent-amber); border: 1px solid var(--accent-amber); }
+
+    /* Back-Runner Contextual Card */
+    .backrunner-card { background: linear-gradient(135deg, #161f38 0%, #0e1526 100%); border: 1px solid #3b82f6; border-radius: 8px; padding: 14px 20px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 0 15px rgba(59, 130, 246, 0.15); }
+    .br-header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(59, 130, 246, 0.2); padding-bottom: 8px; }
+    .br-title { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 13px; color: var(--accent-cyan); }
+    .br-pipeline { display: flex; gap: 8px; align-items: center; font-size: 12px; margin: 4px 0; overflow-x: auto; }
+    .pipe-step { padding: 4px 8px; border-radius: 4px; background: #0f172a; color: var(--text-muted); border: 1px solid #1e293b; white-space: nowrap; }
+    .pipe-active { background: rgba(59, 130, 246, 0.3); color: #fff; border-color: var(--accent-blue); font-weight: 600; }
+    .pipe-done { background: rgba(16, 185, 129, 0.2); color: var(--accent-green); border-color: var(--accent-green); }
+    .br-details { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; font-size: 12px; font-family: monospace; background: #0f172a; padding: 10px; border-radius: 6px; }
+    .br-actions { display: flex; gap: 8px; align-items: center; }
+
+    /* Cards & Panels */
+    .panel { background: var(--panel-bg); border: 1px solid var(--border-color); border-radius: 8px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+    .panel-title { font-size: 14px; font-weight: 700; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 8px; }
+
+    /* Region 2: Agent Roster */
+    .agent-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+    .agent-card { background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 12px; display: flex; flex-direction: column; gap: 8px; transition: border 0.3s; }
+    .agent-card.selected { border: 1px solid var(--accent-green); box-shadow: 0 0 10px rgba(16, 185, 129, 0.2); }
+    .agent-card.unavailable { border: 1px solid var(--accent-red); opacity: 0.65; }
+    .agent-header { display: flex; justify-content: space-between; align-items: center; }
+    .agent-name { font-weight: 700; font-size: 13px; color: #fff; }
+    .agent-status-badge { font-size: 10px; padding: 2px 6px; border-radius: 4px; font-weight: 600; }
+    .badge-avail { background: rgba(16, 185, 129, 0.2); color: var(--accent-green); }
+    .badge-unavail { background: rgba(239, 68, 68, 0.2); color: var(--accent-red); }
+    .cap-list { display: flex; flex-wrap: wrap; gap: 4px; }
+    .cap-tag { background: #0f172a; color: #94a3b8; font-size: 10px; padding: 2px 6px; border-radius: 3px; font-family: monospace; }
+    .bid-bubble { background: #0f172a; border-left: 3px solid var(--accent-blue); padding: 6px 8px; font-size: 11px; color: #cbd5e1; border-radius: 0 4px 4px 0; min-height: 40px; }
+
+    /* Region 3: Auction & Solver */
+    .solver-box { background: #0f172a; border: 1px solid #1e293b; border-radius: 6px; padding: 12px; font-family: monospace; font-size: 12px; }
+    .evidence-row { display: flex; justify-content: space-between; margin-bottom: 6px; }
+    .evidence-highlight { color: var(--accent-cyan); font-weight: 700; }
+
+    /* Region 4: Receipts */
+    .receipt-list { display: flex; flex-direction: column; gap: 8px; max-height: 260px; overflow-y: auto; }
+    .receipt-card { background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 6px; padding: 10px; font-size: 12px; }
+    .receipt-top { display: flex; justify-content: space-between; font-weight: 600; margin-bottom: 4px; }
+    .receipt-key { font-family: monospace; font-size: 10px; color: var(--text-muted); }
+
+    /* Region 5: Event Timeline */
+    .timeline { max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; font-family: monospace; font-size: 11px; }
+    .timeline-item { padding: 6px 10px; border-radius: 4px; background: #0f172a; border-left: 3px solid #3b82f6; display: flex; gap: 10px; }
+    .timeline-time { color: var(--text-muted); min-width: 60px; }
+    .timeline-type { font-weight: 700; color: #93c5fd; min-width: 190px; }
+    .timeline-payload { color: #cbd5e1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    /* Predicate Checklist */
+    .predicate-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; padding: 2px 6px; border-radius: 4px; margin-right: 6px; }
+    .pred-pass { background: rgba(16, 185, 129, 0.2); color: var(--accent-green); }
+    .pred-wait { background: rgba(148, 163, 184, 0.2); color: var(--text-muted); }
+
+    /* Toast Notification Banner */
+    #toastBanner { display: none; background: #1e293b; color: #38bdf8; padding: 8px 16px; border-radius: 6px; font-size: 12px; margin-bottom: 12px; border: 1px solid #334155; }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="brand">
+      <h1>REFLEX NODE</h1>
+      <span class="badge-track">TASKMASTER TRACK</span>
+      <span class="badge-engine">ENGINE: FALLBACK ASSEMBLY</span>
+    </div>
+    <div class="controls">
+      <button class="btn-arm" id="btnArm" onclick="startRehearsal()">START RELEASE REHEARSAL</button>
+      <button class="btn-restart" id="btnRestart" onclick="restartWorker()">RECONCILE WORKER</button>
+      <div class="live-status"><div class="dot"></div> SSE LIVE</div>
+    </div>
+  </header>
+
+  <div id="toastBanner"></div>
+
+  <!-- Region 1: Mission Strip -->
+  <div class="mission-strip full-width">
+    <div class="mission-stat">
+      <span class="stat-label">Mission Status</span>
+      <span id="missionStatus" class="status-tag tag-GREEN">GREEN</span>
+    </div>
+    <div class="mission-stat">
+      <span class="stat-label">Mission ID</span>
+      <span id="missionId" class="stat-val">mission_seeded_001</span>
+    </div>
+    <div class="mission-stat">
+      <span class="stat-label">Persistence & CAS</span>
+      <span id="worldVersion" class="stat-val" style="color: var(--accent-cyan);">Ver: 1 (SQLite/Firestore)</span>
+    </div>
+    <div class="mission-stat">
+      <span class="stat-label">Active Revision</span>
+      <span id="currentRev" class="stat-val" style="font-family: monospace; font-size: 13px;">rev_v1.0.0_broken</span>
+    </div>
+    <div class="mission-stat">
+      <span class="stat-label">Deterministic Predicates</span>
+      <div id="predicateContainer">
+        <span class="predicate-badge pred-wait" id="predSmoke">Smoke Check: PENDING</span>
+        <span class="predicate-badge pred-wait" id="predApi">API Operational: PENDING</span>
+      </div>
+    </div>
+  </div>
+
+  <div style="height: 12px;"></div>
+
+  <!-- Back-Runner Signal Bridge Contextual Card -->
+  <div class="backrunner-card full-width" id="backrunnerCard">
+    <div class="br-header">
+      <div class="br-title">
+        <span>⚡ BACK-RUNNER SIGNAL BRIDGE</span>
+        <span id="brStatusTag" style="background:#1e293b; color:#93c5fd; padding:2px 8px; border-radius:4px; font-size:11px;">MONITORING</span>
+      </div>
+      <div class="br-actions">
+        <button class="btn-restart btn-small" id="btnInspect" onclick="toggleInspect()">Inspect</button>
+        <button class="btn-restart btn-small" id="btnPause" onclick="pauseBackRunner()">Pause</button>
+        <button class="btn-restart btn-small" id="btnResume" onclick="resumeBackRunner()">Resume</button>
+        <button class="btn-restart btn-small" id="btnDismiss" onclick="dismissDetection()">Dismiss</button>
+      </div>
+    </div>
+
+    <!-- Pipeline Stage Progression -->
+    <div class="br-pipeline" id="brPipeline">
+      <span class="pipe-step pipe-active" id="pipeMon">1. Monitoring release process</span>
+      <span>→</span>
+      <span class="pipe-step" id="pipeDet">2. Failure detected (Child PID)</span>
+      <span>→</span>
+      <span class="pipe-step" id="pipeAuth">3. Recovery authorized (Level 3)</span>
+      <span>→</span>
+      <span class="pipe-step" id="pipeWork">4. Crew working (Fallback Assembly)</span>
+      <span>→</span>
+      <span class="pipe-step" id="pipeRes">5. Resolved GREEN</span>
+    </div>
+
+    <div class="br-details" id="brDetails">
+      <div><strong>Source Process:</strong> <span id="brPid">demo_release_job (PID --)</span></div>
+      <div><strong>Exit Code:</strong> <span id="brExit" style="color:var(--accent-amber);">--</span></div>
+      <div><strong>Severity / Conf:</strong> <span id="brSeverity">CRITICAL (98%)</span></div>
+      <div><strong>Correlation ID:</strong> <span id="brCorr" style="color:var(--accent-cyan);">corr_ready</span></div>
+    </div>
+
+    <div id="brSummary" style="font-size:12px; color:#cbd5e1;">
+      Quiet background monitor active. Starting release rehearsal spawns a real child process; Back-Runner will intercept any non-zero exit and engage autonomous recovery via Fallback Assembly.
+    </div>
+
+    <!-- Collapsible Inspection Panel -->
+    <div id="brInspectPanel" style="display:none; background:#0b1120; border:1px solid #1e293b; border-radius:4px; padding:10px; font-family:monospace; font-size:11px;">
+      <div style="color:var(--accent-cyan); font-weight:bold; margin-bottom:4px;">Bounded Evidence & Process Trace:</div>
+      <pre id="brTraceOutput" style="white-space:pre-wrap; color:#94a3b8;">No process execution trace yet.</pre>
+    </div>
+  </div>
+
+  <div style="height: 16px;"></div>
+
+  <div class="dashboard-grid">
+    <!-- Region 2: Agent Roster (Full Width) -->
+    <div class="panel full-width">
+      <div class="panel-title">
+        <span>FOUR GEMINI CAPABILITY AGENTS (GOOGLE GENAI SDK — gemini-3.5-flash)</span>
+        <span style="font-size: 11px; font-weight: normal; color: var(--text-muted);">Independent Bidders & Boundary Contracts</span>
+      </div>
+      <div class="agent-grid" id="agentGrid">
+        <!-- Agent cards injected dynamically -->
+      </div>
+    </div>
+
+    <!-- Region 3: Auction Panel & OR-Tools Solver -->
+    <div class="panel">
+      <div class="panel-title">
+        <span>OR-TOOLS CP-SAT COALITION SOLVER (FALLBACK ASSEMBLY)</span>
+        <span id="solverStatusBadge" style="color: var(--accent-green); font-size: 11px;">OPTIMAL</span>
+      </div>
+      <div class="solver-box" id="solverEvidenceBox">
+        <div class="evidence-row">
+          <span>Target Work Package:</span>
+          <span class="evidence-highlight" id="wpTarget">wp_none</span>
+        </div>
+        <div class="evidence-row">
+          <span>Required Capabilities:</span>
+          <span id="wpRequiredCaps" style="color:#94a3b8;">None</span>
+        </div>
+        <div class="evidence-row">
+          <span>Winning Coalition:</span>
+          <span class="evidence-highlight" id="wpSelectedAgents">Waiting for auction...</span>
+        </div>
+        <div class="evidence-row">
+          <span>Objective Value:</span>
+          <span id="wpObjVal">-</span>
+        </div>
+        <div class="evidence-row">
+          <span>Cumulative Risk / Duration:</span>
+          <span id="wpMetrics">-</span>
+        </div>
+        <div style="margin-top: 8px; padding-top: 8px; border-top: 1px solid #1e293b; color: #94a3b8;" id="wpExplanation">
+          System idle. Starting release rehearsal will launch child process and engage broker.
+        </div>
+      </div>
+    </div>
+
+    <!-- Region 4: Controlled Action Receipts -->
+    <div class="panel">
+      <div class="panel-title">
+        <span>CONTROLLED OPERATION RECEIPTS</span>
+        <span style="font-size: 11px; color: var(--text-muted);">Idempotent Mutator Ledger</span>
+      </div>
+      <div class="receipt-list" id="receiptList">
+        <div style="color: var(--text-muted); font-size: 12px; padding: 8px;">No mutation actions executed yet.</div>
+      </div>
+    </div>
+
+    <!-- Region 5: Event Timeline (Full Width) -->
+    <div class="panel full-width">
+      <div class="panel-title">
+        <span>EVENT TIMELINE</span>
+        <span style="font-size: 11px; color: var(--text-muted);">Reactive Signal & Mission Stream</span>
+      </div>
+      <div class="timeline" id="eventTimeline">
+        <!-- Events injected dynamically -->
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      mission: null,
+      agents: {},
+      receipts: [],
+      events: [],
+      lastTrace: ''
+    };
+
+    function showToast(msg) {
+      const t = document.getElementById('toastBanner');
+      t.textContent = msg;
+      t.style.display = 'block';
+      setTimeout(() => { t.style.display = 'none'; }, 4000);
+    }
+
+    function toggleInspect() {
+      const p = document.getElementById('brInspectPanel');
+      p.style.display = p.style.display === 'none' ? 'block' : 'none';
+    }
+
+    function updatePipelineStage(stage) {
+      const ids = ['pipeMon', 'pipeDet', 'pipeAuth', 'pipeWork', 'pipeRes'];
+      ids.forEach((id, idx) => {
+        const el = document.getElementById(id);
+        if (idx < stage) {
+          el.className = 'pipe-step pipe-done';
+        } else if (idx === stage) {
+          el.className = 'pipe-step pipe-active';
+        } else {
+          el.className = 'pipe-step';
+        }
+      });
+    }
+
+    function renderAgents() {
+      const grid = document.getElementById('agentGrid');
+      grid.innerHTML = '';
+      
+      const agentList = [
+        { id: 'investigator', name: 'Investigator Agent', caps: ['diagnose_failure', 'map_threatened_commitments'] },
+        { id: 'repair', name: 'Repair Agent', caps: ['create_repair_work_item', 'propose_direct_repair'] },
+        { id: 'release', name: 'Release Agent', caps: ['rollback_last_good', 'run_smoke_check'] },
+        { id: 'scope', name: 'Scope Agent', caps: ['remove_optional_scope', 'update_release_manifest'] }
+      ];
+
+      agentList.forEach(a => {
+        const ag = state.agents[a.id] || { available: true, bid: null };
+        const isSelected = state.selectedAgents && state.selectedAgents.includes(a.id);
+        const card = document.createElement('div');
+        card.className = `agent-card ${isSelected ? 'selected' : ''} ${!ag.available ? 'unavailable' : ''}`;
+        
+        card.innerHTML = `
+          <div class="agent-header">
+            <span class="agent-name">${a.name}</span>
+            <span class="agent-status-badge ${ag.available ? 'badge-avail' : 'badge-unavail'}">
+              ${ag.available ? 'AVAILABLE' : 'UNAVAILABLE'}
+            </span>
+          </div>
+          <div class="cap-list">
+            ${a.caps.map(c => `<span class="cap-tag">${c}</span>`).join('')}
+          </div>
+          <div class="bid-bubble" id="bid_${a.id}">
+            ${ag.bid ? `<strong>[${ag.bid.source || 'gemini'}]:</strong> ${ag.bid.rationale}` : '<em>Standing by for work package...</em>'}
+          </div>
+        `;
+        grid.appendChild(card);
+      });
+    }
+
+    function renderMission() {
+      if (!state.mission) return;
+      const m = state.mission;
+      const statusEl = document.getElementById('missionStatus');
+      statusEl.textContent = m.status;
+      statusEl.className = `status-tag tag-${m.status}`;
+      
+      document.getElementById('missionId').textContent = m.id;
+      document.getElementById('worldVersion').textContent = `Version: ${m.world_version}`;
+      document.getElementById('currentRev').textContent = m.current_revision;
+
+      const smoke = document.getElementById('predSmoke');
+      const api = document.getElementById('predApi');
+      if (m.status === 'GREEN' && m.world_version > 1) {
+        smoke.className = 'predicate-badge pred-pass';
+        smoke.textContent = 'Smoke Check: PASSED';
+        api.className = 'predicate-badge pred-pass';
+        api.textContent = 'API Operational: PASSED';
+      } else {
+        smoke.className = 'predicate-badge pred-wait';
+        smoke.textContent = 'Smoke Check: PENDING';
+        api.className = 'predicate-badge pred-wait';
+        api.textContent = 'API Operational: PENDING';
+      }
+    }
+
+    function renderReceipt(receipt, tool, actor, idemp) {
+      const container = document.getElementById('receiptList');
+      if (container.children[0] && container.children[0].textContent.includes('No mutation')) {
+        container.innerHTML = '';
+      }
+      const div = document.createElement('div');
+      div.className = 'receipt-card';
+      div.innerHTML = `
+        <div class="receipt-top">
+          <span>${tool} <span style="color:var(--accent-cyan)">(${actor})</span></span>
+          <span style="color:var(--accent-green)">${receipt.status || 'COMPLETED'}</span>
+        </div>
+        <div class="receipt-key">Token: ${receipt.receipt_id} | Policy: ${receipt.policy_decision || 'AUTHORIZED'} | Ver: ${receipt.mission_world_version || 1}</div>
+        ${receipt.url ? `<div style="margin-top:4px;"><a href="${receipt.url}" target="_blank" style="color:var(--accent-blue);font-size:11px;">Receipt URL: ${receipt.url}</a></div>` : ''}
+      `;
+      container.prepend(div);
+    }
+
+    function appendEvent(evt) {
+      const timeline = document.getElementById('eventTimeline');
+      const item = document.createElement('div');
+      item.className = 'timeline-item';
+      
+      const t = new Date(evt.created_at * 1000).toLocaleTimeString();
+      item.innerHTML = `
+        <span class="timeline-time">${t}</span>
+        <span class="timeline-type">${evt.type}</span>
+        <span class="timeline-payload">${JSON.stringify(evt.payload)}</span>
+      `;
+      timeline.prepend(item);
+
+      // Back-Runner & Reactive State Updates
+      if (evt.type === 'BACKRUNNER_MONITORING') {
+        document.getElementById('brStatusTag').textContent = 'MONITORING';
+        document.getElementById('brCorr').textContent = evt.payload.correlation_id || '-';
+        updatePipelineStage(0);
+      } else if (evt.type === 'RELEASE_PROCESS_STARTED') {
+        document.getElementById('brStatusTag').textContent = 'REHEARSING';
+        document.getElementById('brSummary').textContent = `Spawning release command child process... (${evt.payload.command})`;
+      } else if (evt.type === 'RELEASE_PROCESS_FAILED') {
+        document.getElementById('brPid').textContent = `PID ${evt.payload.pid}`;
+        document.getElementById('brExit').textContent = `Exit Code: ${evt.payload.exit_code}`;
+        document.getElementById('brTraceOutput').textContent = JSON.stringify(evt.payload, null, 2);
+      } else if (evt.type === 'DETECTION_RAISED') {
+        document.getElementById('brStatusTag').textContent = 'DETECTED';
+        document.getElementById('brSummary').textContent = evt.payload.summary;
+        document.getElementById('brSeverity').textContent = `${evt.payload.severity} (${Math.round(evt.payload.confidence*100)}%)`;
+        updatePipelineStage(1);
+      } else if (evt.type === 'RECOVERY_POLICY_AUTHORIZED') {
+        document.getElementById('brStatusTag').textContent = 'RECOVERING';
+        updatePipelineStage(2);
+      } else if (evt.type.startsWith('MISSION_TRANSITION_')) {
+        const newStatus = evt.payload.new_status;
+        const newVer = evt.payload.new_world_version;
+        if (state.mission) {
+          state.mission.status = newStatus;
+          state.mission.world_version = newVer;
+          renderMission();
+        }
+        if (newStatus === 'EXECUTING') {
+          updatePipelineStage(3);
+        }
+      } else if (evt.type === 'DETECTION_RESOLVED') {
+        document.getElementById('brStatusTag').textContent = 'RESOLVED';
+        document.getElementById('brSummary').textContent = 'Incident mitigation verified. Release state restored to GREEN.';
+        updatePipelineStage(4);
+      } else if (evt.type === 'AGENT_UNAVAILABLE') {
+        const aid = evt.payload.agent_id;
+        if (state.agents[aid]) {
+          state.agents[aid].available = false;
+          renderAgents();
+        }
+      } else if (evt.type.startsWith('BID_')) {
+        const aid = evt.payload.agent_id;
+        if (!state.agents[aid]) state.agents[aid] = { available: true };
+        state.agents[aid].bid = evt.payload;
+        renderAgents();
+      } else if (evt.type === 'AWARD_PROPOSED') {
+        state.selectedAgents = evt.payload.selected_agents;
+        const ev = evt.payload.evidence || {};
+        document.getElementById('wpSelectedAgents').textContent = JSON.stringify(evt.payload.selected_agents);
+        document.getElementById('wpObjVal').textContent = ev.objective_value || '-';
+        document.getElementById('wpMetrics').textContent = `Risk: ${ev.total_risk || '-'}, Duration: ${ev.total_duration_minutes || '-'}m`;
+        document.getElementById('wpExplanation').textContent = ev.explanation || '-';
+        document.getElementById('wpRequiredCaps').textContent = (ev.required_capabilities || []).join(', ');
+        renderAgents();
+      } else if (evt.type === 'ACTION_COMPLETED') {
+        renderReceipt(evt.payload.receipt, evt.payload.tool, evt.payload.actor, evt.payload.receipt.idempotency_key);
+      }
+    }
+
+    function initStream() {
+      const source = new EventSource('/api/missions/current/stream');
+      source.onmessage = (e) => {
+        try {
+          const evt = JSON.parse(e.data);
+          appendEvent(evt);
+        } catch(err) {}
+      };
+      source.onerror = () => {
+        setTimeout(initStream, 3000);
+      };
+    }
+
+    async function startRehearsal() {
+      document.getElementById('receiptList').innerHTML = '<div style="color: var(--text-muted); font-size: 12px; padding: 8px;">No mutation actions executed yet.</div>';
+      document.getElementById('eventTimeline').innerHTML = '';
+      state.selectedAgents = [];
+      state.agents = {
+        investigator: { available: true, bid: null },
+        repair: { available: true, bid: null },
+        release: { available: true, bid: null },
+        scope: { available: true, bid: null }
+      };
+      renderAgents();
+      updatePipelineStage(0);
+      
+      const res = await fetch('/api/demo/start-release-rehearsal', { method: 'POST' });
+      const data = await res.json();
+      state.mission = data.mission;
+      renderMission();
+      showToast('Release rehearsal child process launched.');
+    }
+
+    async function restartWorker() {
+      const res = await fetch('/api/demo/restart-worker', { method: 'POST' });
+      const data = await res.json();
+      showToast(`Worker Reconciled: ${data.message} (${data.completed_actions_count} actions preserved)`);
+    }
+
+    async function pauseBackRunner() {
+      await fetch('/api/backrunner/pause', { method: 'POST' });
+      document.getElementById('brStatusTag').textContent = 'PAUSED';
+      showToast('Back-Runner PAUSED.');
+    }
+
+    async function resumeBackRunner() {
+      await fetch('/api/backrunner/resume', { method: 'POST' });
+      document.getElementById('brStatusTag').textContent = 'MONITORING';
+      showToast('Back-Runner RESUMED.');
+    }
+
+    async function dismissDetection() {
+      await fetch('/api/backrunner/dismiss', { method: 'POST' });
+      showToast('Detection dismissed.');
+    }
+
+    async function init() {
+      renderAgents();
+      const res = await fetch('/api/missions/current');
+      const data = await res.json();
+      state.mission = data.mission;
+      state.agents = data.agents;
+      renderMission();
+      renderAgents();
+      initStream();
+    }
+
+    init();
+  </script>
+</body>
+</html>
