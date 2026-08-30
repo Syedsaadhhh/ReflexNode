@@ -1,5 +1,12 @@
 .env
+.env.*
+!.env.example
 *.db
+*.sqlite
+service-account*.json
+*credential*.json
+*.pem
+*.key
 __pycache__/
 *.pyc
 .pytest_cache/

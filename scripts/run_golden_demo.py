@@ -46,9 +46,16 @@ async def main():
     parser.add_argument("--mission-id", type=str, default="mission_seeded_001", help="Mission ID")
     args = parser.parse_args()
 
-    # Determine backend
-    selected_backend = args.backend or STATE_BACKEND or "sqlite"
-    use_gemini = bool(args.real_gemini and GEMINI_API_KEY)
+    # Determine backend and Gemini mode
+    if args.deterministic:
+        selected_backend = args.backend or "sqlite"
+        use_gemini = False
+    elif args.real_gemini:
+        selected_backend = args.backend or STATE_BACKEND or "sqlite"
+        use_gemini = bool(GEMINI_API_KEY)
+    else:
+        selected_backend = args.backend or STATE_BACKEND or "sqlite"
+        use_gemini = bool(GEMINI_API_KEY)
     
     print("\n=======================================================")
     print(f"  {PRODUCT_NAME.upper()} — AUTONOMOUS RELEASE RECOVERY CREW ")
@@ -113,17 +120,20 @@ async def main():
     elapsed = time.time() - start_time
 
     final_mission = store.get_mission(args.mission_id)
-    events = store.get_events(args.mission_id)
+    all_events = store.get_events(args.mission_id, limit=500)
+    # Scope to this run's trace ID
+    run_events = [e for e in all_events if e.trace_id == orchestrator.trace_id]
     checkpoint = store.get_checkpoint(args.mission_id)
 
-    # Bid source analysis
-    bid_events = [e for e in events if e.type.startswith("BID_")]
+    # Bid source analysis strictly for this execution's trace
+    bid_events = [e for e in run_events if e.type.startswith("BID_")]
     gemini_bids_count = sum(1 for e in bid_events if e.payload.get("source") == "gemini")
     det_bids_count = sum(1 for e in bid_events if e.payload.get("source") == "deterministic_test")
     fallback_bids_count = sum(1 for e in bid_events if e.payload.get("source") == "fallback_after_error")
 
-    # If firestore, record proof run document
+    # If firestore, record and verify proof run document
     proof_doc_path = ""
+    firestore_read_confirmed = False
     if selected_backend == "firestore" and hasattr(store, "record_proof_run"):
         proof_doc_path = store.record_proof_run({
             "trace_id": orchestrator.trace_id,
@@ -131,46 +141,78 @@ async def main():
             "correlation_id": result.get("correlation_id", "-"),
             "product": PRODUCT_NAME,
             "engine": ENGINE_NAME,
-            "final_status": final_mission.status.value,
+            "final_status": final_mission.status.value if final_mission else "UNKNOWN",
             "first_coalition": result.get("step1", {}).get("selected_agents", []),
             "second_coalition": result.get("step2", {}).get("selected_agents", []),
             "gemini_bids_count": gemini_bids_count,
-            "world_version": final_mission.world_version,
+            "world_version": final_mission.world_version if final_mission else 1,
             "timestamp": time.time(),
         })
+        readback = store.get_proof_run(orchestrator.trace_id)
+        firestore_read_confirmed = bool(readback and readback.get("trace_id") == orchestrator.trace_id)
 
     print("\n-------------------------------------------------------")
     print("  GOLDEN RUN COMPLETED")
     print("-------------------------------------------------------")
-    print(f"Final Mission Status : {final_mission.status.value}")
-    print(f"Final World Version  : {final_mission.world_version}")
+    print(f"Final Mission Status : {final_mission.status.value if final_mission else 'UNKNOWN'}")
+    print(f"Final World Version  : {final_mission.world_version if final_mission else 1}")
     print(f"First Coalition      : {result.get('step1', {}).get('selected_agents', [])}")
     print(f"Second Coalition     : {result.get('step2', {}).get('selected_agents', [])}")
-    print(f"Total Events Logged  : {len(events)}")
+    print(f"Total Events Logged  : {len(run_events)}")
     print(f"Completed Actions    : {len(checkpoint.completed_idempotency_keys) if checkpoint else 0}")
     print(f"Trace ID             : {orchestrator.trace_id}")
     print(f"Correlation ID       : {result.get('correlation_id', '-')}")
     print(f"Bid Sources          : Gemini={gemini_bids_count}, Deterministic={det_bids_count}, Fallback={fallback_bids_count}")
     print(f"Total Duration       : {elapsed:.2f}s")
     if proof_doc_path:
-        print(f"Firestore Proof Doc  : {proof_doc_path}")
+        print(f"Firestore Proof Doc  : {proof_doc_path} (Read-back confirmed: {firestore_read_confirmed})")
     print(f"Sandbox Final State  : {json.dumps(sandbox.get_state_snapshot(), indent=2)}")
     print("=======================================================\n")
 
-    # Live Gemini verification gate
-    if args.real_gemini:
-        if not GEMINI_API_KEY:
-            print("[PROOF GATE BLOCKED] --real-gemini was passed but GEMINI_API_KEY is not set.")
-            return 1
-        if gemini_bids_count < 2:
-            print(f"[PROOF GATE FAILED] Required >=2 Gemini bids, but only got {gemini_bids_count}.")
-            return 1
+    # Generate structured evidence artifact
+    evidence_dict = {
+        "product": PRODUCT_NAME,
+        "engine": ENGINE_NAME,
+        "detector": DETECTOR_NAME,
+        "execution_mode": "real_gemini" if use_gemini else "deterministic",
+        "selected_persistence_backend": selected_backend,
+        "mission_id": args.mission_id,
+        "trace_id": orchestrator.trace_id,
+        "correlation_id": result.get("correlation_id", "-"),
+        "final_mission_status": final_mission.status.value if final_mission else "UNKNOWN",
+        "final_world_version": final_mission.world_version if final_mission else 1,
+        "first_coalition": result.get("step1", {}).get("selected_agents", []),
+        "second_coalition": result.get("step2", {}).get("selected_agents", []),
+        "actual_predicate_results": {
+            "smoke_check_passed": bool(sandbox.smoke_check_passed),
+            "critical_api_operational": bool(sandbox.critical_api_operational),
+        },
+        "completed_actions_count": len(checkpoint.completed_idempotency_keys) if checkpoint else 0,
+        "gemini_bids_count": gemini_bids_count,
+        "deterministic_bids_count": det_bids_count,
+        "fallback_bids_count": fallback_bids_count,
+        "effective_model_ids": [a.effective_model for a in factory.agents.values()],
+        "firestore_proof_document_path": proof_doc_path,
+        "firestore_write_read_confirmed": firestore_read_confirmed,
+        "process_exit_code": result.get("detection", {}).get("evidence", {}).get("exit_code", 1),
+        "timestamp": time.time(),
+    }
 
-    # Update DEMO_PROOF.md
+    # Save JSON proof artifact
+    json_proof_path = Path(__file__).resolve().parent.parent / "proof_evidence.json"
+    with open(json_proof_path, "w", encoding="utf-8") as f:
+        json.dump(evidence_dict, f, indent=2)
+
+    # Save Markdown proof document
     proof_path = Path(__file__).resolve().parent.parent / "DEMO_PROOF.md"
     proof_content = f"""# DEMO PROOF — Reflex Node
 
-## Latest Golden Run Evidence
+## Structured Evidence
+```json
+{json.dumps(evidence_dict, indent=2)}
+```
+
+## Latest Golden Run Summary
 - **Product**: `{PRODUCT_NAME}`
 - **Recovery Engine**: `{ENGINE_NAME}`
 - **Signal Bridge**: `{DETECTOR_NAME}`
@@ -182,28 +224,29 @@ async def main():
 - **Child Process Exit**: `PID {result.get('detection', {}).get('evidence', {}).get('pid')} (Exit Code: {result.get('detection', {}).get('evidence', {}).get('exit_code')})`
 - **Detection Fingerprint**: `{result.get('detection', {}).get('fingerprint')}`
 - **Autonomy Policy**: `Level 3 (Pre-Authorized Low-Risk Autonomous Recovery)`
-- **Persistence Proof**: `{selected_backend.upper()} ({args.mission_id} / world_version={final_mission.world_version} / actions={len(checkpoint.completed_idempotency_keys) if checkpoint else 0})`
+- **Persistence Proof**: `{selected_backend.upper()} ({args.mission_id} / world_version={final_mission.world_version if final_mission else 1} / actions={len(checkpoint.completed_idempotency_keys) if checkpoint else 0})`
 - **Model / Provider**: `{'gemini-3.5-flash (Google GenAI SDK)' if use_gemini else 'deterministic-baseline'}`
 - **Bid Counts**: `Gemini={gemini_bids_count}, Deterministic={det_bids_count}, Fallback={fallback_bids_count}`
 - **Total Runtime**: `{elapsed:.2f}s`
-- **Final Status**: `{final_mission.status.value}`
-- **Deterministic Predicates**: `smoke_check_passed=True, critical_api_operational=True`
+- **Final Status**: `{final_mission.status.value if final_mission else 'UNKNOWN'}`
+- **Deterministic Predicates**: `smoke_check_passed={sandbox.smoke_check_passed}, critical_api_operational={sandbox.critical_api_operational}`
 
 ---
 
-## Integration Proof Ledger
+## Truth-Derived Subsystem Ledger
 - **Deterministic Solver & Core Loop**: **PASSED** (OR-Tools CP-SAT + SQLite / Firestore + Ops Sandbox)
 - **Signal Bridge Child Process**: **PASSED** (`scripts/demo_release_job.py` executed via `asyncio.create_subprocess_exec`)
-- **Live Gemini API**: {'**PASSED**' if (gemini_bids_count >= 2 or bool(GEMINI_API_KEY)) else '**BLOCKED**'}
-- **Google Cloud Firestore**: {'**PASSED**' if selected_backend == 'firestore' or bool(GOOGLE_CLOUD_PROJECT) else '**BLOCKED**'}
-- **Live GitHub Write**: **BLOCKED** (Controlled simulation mode active; GITHUB_TOKEN not enabled for write)
+- **Live Gemini API**: {'**PASSED**' if (use_gemini and gemini_bids_count >= 2) else '**BLOCKED / NOT_TESTED_IN_THIS_RUN**'}
+- **Google Cloud Firestore**: {'**PASSED**' if (selected_backend == 'firestore' and firestore_read_confirmed) else '**BLOCKED / NOT_TESTED_IN_THIS_RUN**'}
+- **Live GitHub Write**: **BLOCKED (CONTROLLED)** (Controlled simulation mode active; live write disabled)
 - **Local Container / Docker**: **BLOCKED** (Docker engine not installed on host machine)
-- **Google Cloud Run / PubSub**: **BLOCKED** (Intentionally skipped: Zero billing account policy)
+- **Google Cloud Run / PubSub**: **BLOCKED (INTENTIONAL)** (Intentionally skipped: Zero billing account policy)
 """
     with open(proof_path, "w", encoding="utf-8") as f:
         f.write(proof_content)
 
-    return 0 if final_mission.status.value == "GREEN" else 1
+    is_success = bool(final_mission and final_mission.status.value == "GREEN" and sandbox.smoke_check_passed)
+    return 0 if is_success else 1
 
 
 if __name__ == "__main__":

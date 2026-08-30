@@ -11,7 +11,7 @@
 
 Reflex Node is structured into three clear architectural layers:
 
-1. **Reflex Node**: The complete event-driven autonomous release-recovery product that monitors deployment pipelines, enforces execution policies, and guarantees release stability.
+1. **Reflex Node**: The complete event-driven autonomous release-recovery product that monitors deployment pipelines, enforces execution policies, and actively mitigates deployment regressions.
 2. **Fallback Assembly**: The multi-agent coalition-recovery engine inside Reflex Node. It solicits bids from specialized capability agents and uses Google OR-Tools CP-SAT integer programming to compute the minimum-risk, smallest-viable recovery crew.
 3. **Back-Runner Signal Bridge**: The quiet background detection feature that executes and observes authorized release child processes, normalizes exit failures, deduplicates alarms, and activates Fallback Assembly at Autonomy Level 3.
 
@@ -37,9 +37,9 @@ However, LLMs alone cannot be trusted with autonomous execution permissions. Ref
 ## 4. Google Technologies Used
 
 - **Primary Gemini Model:** `gemini-3.5-flash` via `google-genai` (v2.3.0) with Pydantic structured output.
-- **No-Billing Fallback Model:** `gemini-3-flash-preview` (automated resilience fallback on quota/access limits).
+- **No-Billing Fallback Model:** `gemini-3-flash-preview` (automated resilience fallback on quota/access limits; never falls back to legacy models).
 - **Google Agent Framework:** Google GenAI SDK (`google-genai`).
-- **Cloud Infrastructure:** Google Cloud Firestore (Project `reflexnode-2787c` / `(default)` database) with Application Default Credentials (ADC) and atomic transactional CAS updates.
+- **Cloud Infrastructure Service:** Google Cloud Firestore (Project `reflexnode-2787c` / `(default)` database) with Application Default Credentials (ADC) and atomic transactional CAS updates.
 - **Constraint Solver:** Google OR-Tools CP-SAT (`ortools` v9.15.6755).
 
 ---
@@ -52,10 +52,11 @@ However, LLMs alone cannot be trusted with autonomous execution permissions. Ref
 | **Deduplication Engine** | **REAL** | SHA-256 fingerprinting prevents duplicate alarms within a configurable cooldown window. |
 | **Coalition Optimization** | **REAL** | Deterministic Google OR-Tools CP-SAT solving an exact integer programming formulation. |
 | **Agent Bidders** | **REAL** | Four separate Gemini capability agent instances implemented with the Google GenAI SDK (with distinct session IDs, system instructions, and tool allowlists). |
-| **Execution Policy & CAS** | **REAL** | Strict deterministic validator checks award status, actor membership, tool scopes, and atomic world-version compare-and-swap. |
-| **Crash Recovery & Idempotency** | **REAL** | Reconciler loads checkpoint tokens; duplicate executions return cached receipts with zero repeat mutation. |
-| **Google Cloud Firestore** | **REAL** | Live cloud persistence on project `reflexnode-2787c` verified with `scripts/verify_firestore_roundtrip.py`. |
-| **GitHub Integration** | **CONTROLLED** | Controlled sandbox mode with stable mission markers and receipts; live write disabled by default for judge safety. |
+| **Execution Policy & CAS** | **REAL** | Strict deterministic validator checks award status, actor membership, tool scopes, and atomic world-version compare-and-swap on every state transition. |
+| **Crash Recovery & Idempotency** | **REAL** | Reconciler replays `Action.after` snapshots and restores operational sandbox state; duplicate executions return cached receipts with zero repeat mutation. |
+| **Google Cloud Firestore** | **REAL** | Live cloud persistence and proof runs on Google Cloud project `reflexnode-2787c` verified with `scripts/verify_firestore_roundtrip.py`. |
+| **Local Runtime** | **REAL** | Agent runtime executes locally via FastAPI and SSE stream unless separately deployed to a container or server. |
+| **GitHub Integration** | **CONTROLLED** | Controlled simulation mode by default with stable mission markers and receipts; live writes are guarded and disabled unless `ENABLE_GITHUB_WRITE=true`. |
 | **Cloud Run / PubSub** | **INTENTIONALLY BLOCKED** | Intentionally skipped due to zero-billing account policy. Local SSE transport and FastAPI process active. |
 
 ---
@@ -81,7 +82,7 @@ flowchart TD
         UI_Timeline[Reactive Event Timeline]
     end
 
-    subgraph Runtime ["Reflex Node Core Runtime"]
+    subgraph Runtime ["Reflex Node Core Runtime (Local Async)"]
         Orch[Mission Orchestrator]
         StateMach[State Machine Validator]
         ExecPolicy[Deterministic Execution Policy]
@@ -101,7 +102,7 @@ flowchart TD
     end
 
     subgraph Persistence ["Dual Persistence Options"]
-        Store_FS["Google Cloud Firestore<br/>(Live Cloud Mode: reflexnode-2787c)"]
+        Store_FS["Google Cloud Firestore<br/>(Live Cloud Infrastructure: reflexnode-2787c)"]
         Store_SQL["SQLite with CAS<br/>(Local / Offline Mode)"]
     end
 
@@ -119,7 +120,7 @@ flowchart TD
     Auction --> CPSAT
     CPSAT -->|Award + Evidence| Orch
     Orch --> ExecPolicy
-    ExecPolicy -->|Authorized Mutations| Persistence
+    ExecPolicy -->|CAS Atomic Mutations| Persistence
     Orch -->|SSE Stream| UI
 ```
 
@@ -128,7 +129,7 @@ flowchart TD
 ## 7. Repository Structure
 
 ```text
-AgenticXAllthings/
+ReflexNode/
 ├── app/
 │   ├── adapters/          # Persistence (Firestore, SQLite) and Sandbox
 │   ├── agents/            # Four Gemini Capability Agents & Cards
@@ -148,8 +149,9 @@ AgenticXAllthings/
 │   ├── verify_live_gemini.py          # Live Gemini 3.5 bidding verification
 │   ├── verify_firestore_roundtrip.py  # Live Firestore read/write/CAS proof
 │   ├── run_golden_demo.py             # Headless golden demo runner
-│   └── verify_demo_proof.py           # DEMO_PROOF.md automated verification
-├── tests/                             # 33 comprehensive unit & integration tests
+│   ├── verify_demo_proof.py           # Structured proof automated verification
+│   └── secret_scan.py                 # Secret scanner with safe metadata reporting
+├── tests/                             # 40 comprehensive unit & regression tests
 ├── .env.example                       # Blank configuration template
 ├── .gitignore                         # Secret and cache ignore rules
 ├── LICENSE                            # MIT License (Syed Muhammad Saad)
@@ -165,18 +167,20 @@ AgenticXAllthings/
 
 ## 8. Quickstart & Local Setup
 
-### 1. Installation
+### 1. Requirements & Installation
+- Supported Python: **Python >= 3.10** (Tested on Python 3.10–3.14)
+
 ```bash
 # Clone repository
-git clone <repository-url>
-cd AgenticXAllthings
+git clone https://github.com/Syedsaadhhh/ReflexNode.git
+cd ReflexNode
 
 # Install dependencies
 pip install -r requirements.txt
 ```
 
 ### 2. Environment Configuration
-Copy `.env.example` to `.env` and fill in your keys:
+Copy `.env.example` to `.env` and configure your credentials:
 ```dotenv
 GEMINI_API_KEY=your_gemini_api_key_here
 GOOGLE_CLOUD_PROJECT=reflexnode-2787c
@@ -190,7 +194,7 @@ EVENT_TRANSPORT=local
 python scripts/preflight.py
 ```
 
-### 4. Run Full Test Suite (33 Tests)
+### 4. Run Full Test Suite (40 Tests)
 ```bash
 pytest -q
 ```
@@ -218,7 +222,12 @@ python scripts/run_golden_demo.py --deterministic
 python scripts/run_golden_demo.py --real-gemini --backend=firestore
 ```
 
-### 8. Launch Interactive Judge UI
+### 8. Verify Proof Artifacts
+```bash
+python scripts/verify_demo_proof.py
+```
+
+### 9. Launch Interactive Judge UI
 ```bash
 python app/main.py
 ```
@@ -231,21 +240,16 @@ Open **`http://localhost:8000`** in your browser and click **`START RELEASE REHE
 | Claim | Source File | Test File | Verification Evidence |
 | :--- | :--- | :--- | :--- |
 | **Real child process failure detection** | `app/detection/release_process.py` | `tests/test_backrunner_detection.py` | `test_nonzero_exit_produces_normalized_detection` PASSED |
-| **Clean process exit produces no alarm** | `app/detection/detector.py` | `tests/test_backrunner_detection.py` | `test_successful_child_process_produces_no_detection` PASSED |
-| **Duplicate signal suppression** | `app/detection/dedupe.py` | `tests/test_backrunner_detection.py` | `test_duplicate_signal_suppression` PASSED |
-| **Paused Back-Runner stops new triggers** | `app/detection/backrunner.py` | `tests/test_backrunner_detection.py` | `test_paused_backrunner_does_not_trigger_mission` PASSED |
-| **Level 3 autonomy executes recovery** | `app/detection/backrunner.py` | `tests/test_backrunner_detection.py` | `test_level_3_authorized_detection_triggers_full_recovery` PASSED |
+| **Truth-enforced resolution check** | `app/detection/backrunner.py` | `tests/test_truth_enforcement.py` | `test_backrunner_never_emits_resolved_when_recovery_fails` PASSED |
+| **Graceful infeasible re-auction** | `app/execution/orchestrator.py` | `tests/test_truth_enforcement.py` | `test_infeasible_reauction_returns_structured_failure_without_exception` PASSED |
+| **Runtime CAS on all transitions** | `app/execution/orchestrator.py` | `tests/test_truth_enforcement.py` | `test_recovery_executes_real_cas_operations` (8 sequential CAS calls verified) |
+| **CAS stale conflict rejection** | `app/execution/orchestrator.py` | `tests/test_truth_enforcement.py` | `test_cas_conflict_fails_closed` PASSED |
+| **Exact sandbox restart reconstruction** | `app/execution/reconciler.py` | `tests/test_truth_enforcement.py` | `test_reconciler_reconstructs_exact_sandbox_snapshot_without_reexecution` PASSED |
 | **Four separate GenAI SDK agents** | `app/agents/factory.py` | `tests/test_factory_agents.py` | `test_four_separate_agents_with_distinct_identity` PASSED |
-| **Concurrent async bidding overlap** | `app/agents/factory.py` | `tests/test_factory_agents.py` | `test_concurrent_gemini_calls_overlap` PASSED |
-| **OR-Tools CP-SAT covers capabilities** | `app/broker/solver.py` | `tests/test_solver.py` | `test_required_capabilities_covered` PASSED |
-| **Unavailable agent cannot win award** | `app/broker/solver.py` | `tests/test_solver.py` | `test_unavailable_agent_cannot_win` PASSED |
-| **Unselected agent rejected by policy** | `app/execution/policy.py` | `tests/test_reauction.py` | `test_unselected_agent_policy_rejection` PASSED |
-| **Stale award / version rejected by policy** | `app/execution/policy.py` | `tests/test_reauction.py` | `test_stale_award_policy_rejection` PASSED |
-| **Coalition reform on agent failure** | `app/broker/solver.py` | `tests/test_solver.py` | Award 1: `[Inv, Rep, Rel]` → Award 2: `[Inv, Rel, Sco]` |
-| **Action idempotency prevents double mutation** | `app/adapters/ops_sandbox.py` | `tests/test_idempotency.py` | `test_sandbox_action_idempotency` PASSED |
-| **Crash recovery resumes from checkpoint** | `app/execution/reconciler.py` | `tests/test_restart_resume.py` | `test_restart_resumes_without_duplicate_actions` PASSED |
-| **Deterministic predicates enforce green** | `app/adapters/ops_sandbox.py` | `tests/test_golden_run.py` | `test_predicates_cannot_be_waived_by_text` PASSED |
+| **Gemini numeric zero preservation** | `app/agents/factory.py` | `tests/test_truth_enforcement.py` | `test_gemini_zero_numeric_values_preserved` PASSED |
+| **OR-Tools CP-SAT coalition solver** | `app/broker/solver.py` | `tests/test_solver.py` | `test_required_capabilities_covered` PASSED |
 | **Live Firestore Roundtrip & CAS** | `app/adapters/firestore_store.py` | `scripts/verify_firestore_roundtrip.py` | `verify_firestore` PASSED |
+| **Structured proof anti-contradiction** | `scripts/verify_demo_proof.py` | `tests/test_truth_enforcement.py` | `test_proof_verification_rejects_contradictions` PASSED |
 
 ---
 

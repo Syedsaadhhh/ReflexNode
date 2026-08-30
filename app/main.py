@@ -1,4 +1,5 @@
 """FastAPI application entry point and SSE server for Reflex Node."""
+import os
 import asyncio
 import json
 import time
@@ -84,28 +85,27 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title=PRODUCT_NAME, version=VERSION, lifespan=lifespan)
 
+# Safe explicit CORS origins (no wildcard with credentials)
+cors_origins_env = os.environ.get("CORS_ALLOWED_ORIGINS", "")
+allowed_origins = [orig.strip() for orig in cors_origins_env.split(",") if orig.strip()] or [
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins,
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
 
 
 @app.get("/healthz")
 async def health_check():
-    firestore_connected = False
-    if STATE_BACKEND == "firestore":
-        firestore_connected = hasattr(store, "is_operational") and store.is_operational()
-    else:
-        try:
-            from app.adapters.firestore_store import FirestoreStore
-            fs = FirestoreStore(project=GOOGLE_CLOUD_PROJECT, database=FIRESTORE_DATABASE)
-            firestore_connected = fs.is_operational()
-        except Exception:
-            firestore_connected = False
-
+    """Reports truthful server health metadata without unrequested network discovery."""
     return {
         "status": "ok",
         "product": PRODUCT_NAME,
@@ -118,10 +118,12 @@ async def health_check():
         "state_backend": STATE_BACKEND,
         "google_cloud_project": GOOGLE_CLOUD_PROJECT,
         "firestore_database": FIRESTORE_DATABASE,
-        "firestore_connected": firestore_connected,
-        "event_transport": EVENT_TRANSPORT,
+        "firestore_configured": bool(GOOGLE_CLOUD_PROJECT),
+        "firestore_active": STATE_BACKEND == "firestore",
+        "gemini_configured": bool(GEMINI_API_KEY),
         "gemini_model": GEMINI_MODEL,
         "gemini_fallback_model": GEMINI_FALLBACK_MODEL,
+        "event_transport": EVENT_TRANSPORT,
         "backrunner_status": backrunner.status.value,
         "autonomy_level": backrunner.autonomy_level,
     }

@@ -7,7 +7,7 @@ from app.detection.models import BackRunnerStatus, ObservedSignal, Detection
 from app.detection.release_process import ReleaseProcessAdapter
 from app.detection.detector import DeploymentFailureDetector
 from app.detection.dedupe import SignalDeduplicator
-from app.domain.models import Event
+from app.domain.models import Event, MissionStatus
 from app.execution.orchestrator import MissionOrchestrator
 
 
@@ -52,6 +52,7 @@ class BackRunnerBridge:
         """
         Executes a real release child process, detects failure, verifies autonomy level,
         and triggers the Fallback Assembly orchestrator.
+        Enforces strict truth verification on recovery completion.
         """
         correlation_id = f"corr_{uuid.uuid4().hex[:8]}"
         self.active_correlation_id = correlation_id
@@ -202,27 +203,67 @@ class BackRunnerBridge:
             # 11. Advance recovery lifecycle: Step 2 (Repair unavailable -> Award 2 -> Green)
             res2 = await self.orchestrator.run_step(mission_id)
 
-            # 12. Resolution
-            self.status = BackRunnerStatus.MONITORING
-            await self.orchestrator.emit_event(Event(
-                type="DETECTION_RESOLVED",
-                mission_id=mission_id,
-                payload={
-                    "detection_id": detection.id,
-                    "resolution": "Autonomous crew successfully restored release to GREEN",
-                    "final_coalition": res2.get("selected_agents", []),
-                    "correlation_id": correlation_id,
-                },
-                trace_id=trace_id,
-            ))
+            # 12. Truth-Enforced Resolution Verification
+            persisted_mission = self.orchestrator.store.get_mission(mission_id)
+            sandbox = self.orchestrator.sandbox
+            
+            # Check 1: Persisted mission exists and status is exactly GREEN
+            # Check 2: Deterministic predicates passed
+            # Check 3: Smoke check passed in sandbox
+            is_truly_green = False
+            if persisted_mission and persisted_mission.status == MissionStatus.GREEN:
+                pred_eval = sandbox.check_deterministic_predicates(persisted_mission)
+                if pred_eval.get("passed") and sandbox.smoke_check_passed:
+                    is_truly_green = True
 
-            return {
-                "status": "RECOVERED_GREEN",
-                "detection": detection.model_dump(),
-                "step1": res1,
-                "step2": res2,
-                "correlation_id": correlation_id,
-            }
+            if is_truly_green:
+                self.status = BackRunnerStatus.MONITORING
+                await self.orchestrator.emit_event(Event(
+                    type="DETECTION_RESOLVED",
+                    mission_id=mission_id,
+                    payload={
+                        "detection_id": detection.id,
+                        "resolution": "Autonomous crew successfully restored release to GREEN",
+                        "final_coalition": res2.get("selected_agents", []),
+                        "world_version": persisted_mission.world_version,
+                        "correlation_id": correlation_id,
+                    },
+                    trace_id=trace_id,
+                ))
+                return {
+                    "status": "RECOVERED_GREEN",
+                    "detection": detection.model_dump(),
+                    "step1": res1,
+                    "step2": res2,
+                    "correlation_id": correlation_id,
+                }
+            else:
+                self.status = BackRunnerStatus.DEGRADED
+                failure_reason = "Recovery failed to restore release to GREEN state."
+                if res2.get("status") == "REAUCTION_FAILED":
+                    failure_reason = f"Re-auction failed: {res2.get('reason', 'Infeasible')}"
+                elif res1.get("step") == "AUCTION_FAILED":
+                    failure_reason = f"Initial auction failed: {res1.get('reason', 'Infeasible')}"
+
+                await self.orchestrator.emit_event(Event(
+                    type="RECOVERY_FAILED",
+                    mission_id=mission_id,
+                    payload={
+                        "detection_id": detection.id,
+                        "reason": failure_reason,
+                        "mission_status": persisted_mission.status.value if persisted_mission else "UNKNOWN",
+                        "correlation_id": correlation_id,
+                    },
+                    trace_id=trace_id,
+                ))
+                return {
+                    "status": "RECOVERY_FAILED",
+                    "reason": failure_reason,
+                    "detection": detection.model_dump(),
+                    "step1": res1,
+                    "step2": res2,
+                    "correlation_id": correlation_id,
+                }
         else:
             return {
                 "status": "AWAITING_APPROVAL",

@@ -16,7 +16,7 @@ from app.domain.models import (
     Event,
     Checkpoint,
 )
-from app.domain.state_machine import transition_mission, transition_award
+from app.domain.state_machine import transition_mission, transition_award, StaleWorldVersionError
 from app.agents.factory import AgentFactory
 from app.broker.auction import AuctionHouse
 from app.broker.solver import OrToolsCoalitionSelector
@@ -33,7 +33,7 @@ class MissionOrchestrator:
 
     def __init__(
         self,
-        store: SQLiteStore,
+        store: Any,
         transport: EventTransport = None,
         agent_factory: AgentFactory = None,
         sandbox: OpsSandbox = None,
@@ -90,41 +90,86 @@ class MissionOrchestrator:
         self.store.append_event(event)
         await self.transport.publish(event)
 
+    async def transition_mission_with_cas(
+        self,
+        mission: Mission,
+        new_status: MissionStatus,
+        reason: str = "",
+        extra_payload: Optional[Dict[str, Any]] = None,
+        max_retries: int = 3,
+    ) -> Tuple[Mission, Event]:
+        """
+        Transitions a mission using state machine validation and atomic Compare-And-Swap (CAS).
+        Retains previous world version, applies transition, calls compare_and_swap,
+        and emits the event only after CAS succeeds.
+        On conflict, reloads from store and retries up to max_retries, or fails closed.
+        """
+        current_mission = mission
+        for attempt in range(max_retries):
+            prev_version = current_mission.world_version
+            updated_mission, event = transition_mission(
+                mission=current_mission,
+                new_status=new_status,
+                trace_id=self.trace_id,
+                reason=reason,
+                payload=extra_payload,
+            )
+            cas_success = self.store.compare_and_swap(updated_mission, expected_version=prev_version)
+            if cas_success:
+                await self.emit_event(event)
+                return updated_mission, event
+
+            # Conflict detected - reload latest state
+            latest = self.store.get_mission(current_mission.id)
+            if not latest:
+                break
+            current_mission = latest
+
+        # Conflict failed closed
+        conflict_evt = Event(
+            type="STALE_STATE_CONFLICT",
+            mission_id=mission.id,
+            payload={
+                "attempted_from_version": mission.world_version,
+                "attempted_status": new_status.value,
+                "reason": "CAS atomic update conflict; state was modified concurrently.",
+            },
+            trace_id=self.trace_id,
+        )
+        await self.emit_event(conflict_evt)
+        raise StaleWorldVersionError(
+            f"CAS atomic update failed for mission {mission.id} from v{mission.world_version} to {new_status.value}."
+        )
+
     async def trigger_failure(self, mission_id: str, trigger_reason: str = "Deployment regression detected in rev_v1.0.0") -> Event:
-        """Injects failure event and transitions mission to THREATENED."""
+        """Injects failure event and transitions mission to THREATENED using CAS."""
         mission = self.store.get_mission(mission_id)
         if not mission:
             raise ValueError(f"Mission {mission_id} not found")
 
-        updated_mission, event = transition_mission(
+        updated_mission, event = await self.transition_mission_with_cas(
             mission=mission,
             new_status=MissionStatus.THREATENED,
-            trace_id=self.trace_id,
             reason=trigger_reason,
-            payload={"failure_type": "DEPLOYMENT_REGRESSION", "current_revision": mission.current_revision},
+            extra_payload={"failure_type": "DEPLOYMENT_REGRESSION", "current_revision": mission.current_revision},
         )
-        self.store.save_mission(updated_mission)
-        await self.emit_event(event)
         return event
 
     async def run_step(self, mission_id: str) -> Dict[str, Any]:
         """
-        Advances the mission state machine by one autonomous cycle.
+        Advances the mission state machine by one autonomous cycle using atomic CAS.
         """
         mission = self.store.get_mission(mission_id)
         if not mission:
             return {"error": "Mission not found"}
 
         if mission.status == MissionStatus.THREATENED:
-            # 1. Transition THREATENED -> AUCTIONING
-            mission, evt = transition_mission(
+            # 1. Transition THREATENED -> AUCTIONING via CAS
+            mission, evt = await self.transition_mission_with_cas(
                 mission=mission,
                 new_status=MissionStatus.AUCTIONING,
-                trace_id=self.trace_id,
                 reason="Soliciting recovery bids from capability agents",
             )
-            self.store.save_mission(mission)
-            await self.emit_event(evt)
 
             # Create WorkPackage 1 (direct repair prioritized)
             wp1 = WorkPackage(
@@ -162,17 +207,27 @@ class MissionOrchestrator:
                     trace_id=self.trace_id,
                 ))
 
-            # If solver returned FAILED / Infeasible, do not transition to EXECUTING
-            if award.status == AwardStatus.FAILED or not award.selected_agent_ids:
-                mission, fail_evt = transition_mission(
+            # If solver returned FAILED / Infeasible, transition to FAILED and return
+            if award.status == AwardStatus.FAILED or not award.selected_agent_ids or award.constraint_evidence.get("status") != "OPTIMAL":
+                mission, fail_evt = await self.transition_mission_with_cas(
                     mission=mission,
                     new_status=MissionStatus.FAILED,
-                    trace_id=self.trace_id,
-                    reason=f"Auction 1 solver failed: {award.constraint_evidence.get('reason', 'Infeasible')}",
+                    reason=f"Auction 1 solver failed: {award.constraint_evidence.get('explanation', 'No feasible coalition covers required capabilities')}",
+                    extra_payload={"missing_capabilities": award.constraint_evidence.get("missing_capabilities", wp1.required_capabilities)},
                 )
-                self.store.save_mission(mission)
-                await self.emit_event(fail_evt)
-                return {"step": "AUCTION_FAILED", "award": award.model_dump()}
+                await self.emit_event(Event(
+                    type="AUCTION_INFEASIBLE",
+                    mission_id=mission.id,
+                    payload={"work_package_id": wp1.id, "evidence": award.constraint_evidence},
+                    trace_id=self.trace_id,
+                ))
+                return {
+                    "step": "AUCTION_FAILED",
+                    "status": "AUCTION_FAILED",
+                    "reason": "No feasible coalition covers required capabilities",
+                    "evidence": award.constraint_evidence,
+                    "award": award.model_dump(),
+                }
 
             # Emit award event
             await self.emit_event(Event(
@@ -208,16 +263,13 @@ class MissionOrchestrator:
             self.current_award = award
             await self.emit_event(award_exec_evt)
 
-            # Transition Mission AUCTIONING -> EXECUTING
-            mission, exec_evt = transition_mission(
+            # Transition Mission AUCTIONING -> EXECUTING via CAS
+            mission, exec_evt = await self.transition_mission_with_cas(
                 mission=mission,
                 new_status=MissionStatus.EXECUTING,
-                trace_id=self.trace_id,
                 reason="Coalition committed. Initiating recovery actions.",
-                payload={"award_id": award.id, "selected_agents": award.selected_agent_ids},
+                extra_payload={"award_id": award.id, "selected_agents": award.selected_agent_ids},
             )
-            self.store.save_mission(mission)
-            await self.emit_event(exec_evt)
 
             # Synchronize award world version to active mission world version
             award.world_version = mission.world_version
@@ -315,24 +367,18 @@ class MissionOrchestrator:
                 self.current_award = award1_stale
                 await self.emit_event(a1_stale_evt)
 
-            # Transition Mission to STALE -> REAUCTIONING
-            mission, stale_evt = transition_mission(
+            # Transition Mission to STALE -> REAUCTIONING via CAS
+            mission, stale_evt = await self.transition_mission_with_cas(
                 mission=mission,
                 new_status=MissionStatus.STALE,
-                trace_id=self.trace_id,
                 reason="Active coalition member 'repair' became unavailable.",
             )
-            self.store.save_mission(mission)
-            await self.emit_event(stale_evt)
 
-            mission, reauc_evt = transition_mission(
+            mission, reauc_evt = await self.transition_mission_with_cas(
                 mission=mission,
                 new_status=MissionStatus.REAUCTIONING,
-                trace_id=self.trace_id,
                 reason="Re-auctioning recovery work package with updated agent availability.",
             )
-            self.store.save_mission(mission)
-            await self.emit_event(reauc_evt)
 
             # WorkPackage 2: Recovery via Scope reduction + Rollback
             wp2 = WorkPackage(
@@ -370,6 +416,28 @@ class MissionOrchestrator:
                     trace_id=self.trace_id,
                 ))
 
+            # If solver returned FAILED / Infeasible, transition to FAILED and return
+            if award2.status == AwardStatus.FAILED or not award2.selected_agent_ids or award2.constraint_evidence.get("status") != "OPTIMAL":
+                mission, fail_evt = await self.transition_mission_with_cas(
+                    mission=mission,
+                    new_status=MissionStatus.FAILED,
+                    reason=f"Re-auction solver failed: {award2.constraint_evidence.get('explanation', 'No feasible coalition covers required capabilities')}",
+                    extra_payload={"missing_capabilities": award2.constraint_evidence.get("missing_capabilities", wp2.required_capabilities)},
+                )
+                await self.emit_event(Event(
+                    type="AUCTION_INFEASIBLE",
+                    mission_id=mission.id,
+                    payload={"work_package_id": wp2.id, "evidence": award2.constraint_evidence},
+                    trace_id=self.trace_id,
+                ))
+                return {
+                    "step": "REAUCTION_FAILED",
+                    "status": "REAUCTION_FAILED",
+                    "reason": "No feasible coalition covers required capabilities",
+                    "evidence": award2.constraint_evidence,
+                    "award": award2.model_dump(),
+                }
+
             # Emit award 2 event
             await self.emit_event(Event(
                 type="AWARD_PROPOSED",
@@ -404,16 +472,13 @@ class MissionOrchestrator:
             self.current_award = award2
             await self.emit_event(a2_exec_evt)
 
-            # Transition Mission REAUCTIONING -> EXECUTING
-            mission, exec2_evt = transition_mission(
+            # Transition Mission REAUCTIONING -> EXECUTING via CAS
+            mission, exec2_evt = await self.transition_mission_with_cas(
                 mission=mission,
                 new_status=MissionStatus.EXECUTING,
-                trace_id=self.trace_id,
                 reason="Second coalition committed: Scope Agent + Release Agent + Investigator.",
-                payload={"award_id": award2.id, "selected_agents": award2.selected_agent_ids},
+                extra_payload={"award_id": award2.id, "selected_agents": award2.selected_agent_ids},
             )
-            self.store.save_mission(mission)
-            await self.emit_event(exec2_evt)
 
             # Synchronize world version
             award2.world_version = mission.world_version
@@ -499,15 +564,12 @@ class MissionOrchestrator:
                 trace_id=self.trace_id,
             ))
 
-            # Transition EXECUTING -> VERIFYING
-            mission, verif_evt = transition_mission(
+            # Transition EXECUTING -> VERIFYING via CAS
+            mission, verif_evt = await self.transition_mission_with_cas(
                 mission=mission,
                 new_status=MissionStatus.VERIFYING,
-                trace_id=self.trace_id,
                 reason="Verifying release predicates in sandbox.",
             )
-            self.store.save_mission(mission)
-            await self.emit_event(verif_evt)
 
             # Pure deterministic predicate check
             pred_eval = self.sandbox.check_deterministic_predicates(mission)
@@ -523,16 +585,13 @@ class MissionOrchestrator:
                 self.current_award = award2_comp
                 await self.emit_event(a2_comp_evt)
 
-                # Transition VERIFYING -> GREEN
-                mission, green_evt = transition_mission(
+                # Transition VERIFYING -> GREEN via CAS
+                mission, green_evt = await self.transition_mission_with_cas(
                     mission=mission,
                     new_status=MissionStatus.GREEN,
-                    trace_id=self.trace_id,
                     reason="All deterministic release predicates verified.",
-                    payload=pred_eval,
+                    extra_payload=pred_eval,
                 )
-                self.store.save_mission(mission)
-                await self.emit_event(green_evt)
 
                 # Update Checkpoint
                 chk = self.store.get_checkpoint(mission.id) or Checkpoint(mission_id=mission.id)
@@ -590,8 +649,8 @@ class MissionOrchestrator:
 
         return {
             "mission_id": mission_id,
-            "final_status": final_mission.status.value,
-            "final_world_version": final_mission.world_version,
+            "final_status": final_mission.status.value if final_mission else "UNKNOWN",
+            "final_world_version": final_mission.world_version if final_mission else 1,
             "first_coalition": res1.get("selected_agents", []),
             "second_coalition": res2.get("selected_agents", []),
             "total_events": len(events),

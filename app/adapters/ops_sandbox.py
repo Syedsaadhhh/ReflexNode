@@ -22,12 +22,17 @@ class OpsSandbox:
         self.receipts: Dict[str, Dict[str, Any]] = {}
         self.executed_actions: Dict[str, Action] = {}
 
+    @property
+    def critical_api_operational(self) -> bool:
+        return bool(self.current_revision == self.last_good_revision or len(self.repair_work_items) > 0)
+
     def get_state_snapshot(self) -> Dict[str, Any]:
         return {
             "current_revision": self.current_revision,
             "last_good_revision": self.last_good_revision,
             "active_optional_features": list(self.active_optional_features),
             "smoke_check_passed": self.smoke_check_passed,
+            "critical_api_operational": self.critical_api_operational,
             "repair_items_count": len(self.repair_work_items),
             "repair_items": list(self.repair_work_items.values()),
         }
@@ -90,19 +95,19 @@ class OpsSandbox:
         self,
         award_id: str,
         actor_agent_id: str,
-        target_revision: str,
-        idempotency_key: str,
+        target_revision: str = "rev_v0.9.9",
+        idempotency_key: str = "",
     ) -> Action:
-        """ReleaseAdapter: Rolls back current revision to last known good."""
+        """DeploymentAdapter: Rolls back deployment revision to last known good."""
         cached = self._check_idempotency(idempotency_key)
         if cached:
             return cached
 
         before_state = self.get_state_snapshot()
-
+        
         # Mutation
         self.current_revision = target_revision
-
+        
         after_state = self.get_state_snapshot()
         receipt = {
             "receipt_id": f"rec_{hashlib.sha256(idempotency_key.encode()).hexdigest()[:12]}",
@@ -132,16 +137,16 @@ class OpsSandbox:
         self,
         award_id: str,
         actor_agent_id: str,
-        feature_name: str,
-        idempotency_key: str,
+        feature_name: str = "advanced_analytics_v2",
+        idempotency_key: str = "",
     ) -> Action:
-        """ScopeAdapter: Removes optional feature to meet release criteria."""
+        """ScopeAdapter: De-scopes optional feature flag to restore core stability."""
         cached = self._check_idempotency(idempotency_key)
         if cached:
             return cached
 
         before_state = self.get_state_snapshot()
-
+        
         # Mutation
         if feature_name in self.active_optional_features:
             self.active_optional_features.remove(feature_name)
@@ -178,16 +183,14 @@ class OpsSandbox:
         actor_agent_id: str,
         idempotency_key: str,
     ) -> Action:
-        """ReleaseAdapter: Runs deterministic smoke check."""
+        """VerificationAdapter: Pure deterministic validation of release smoke predicates."""
         cached = self._check_idempotency(idempotency_key)
         if cached:
             return cached
 
         before_state = self.get_state_snapshot()
-
-        # Deterministic verification logic:
-        # If we have restored to last_good (rev_v0.9.9) and removed problematic optional features, smoke succeeds!
-        # If we have a valid repair item deployed or revision restored:
+        
+        # Pure deterministic check
         is_restored = (self.current_revision == self.last_good_revision)
         feature_isolated = ("advanced_analytics_v2" not in self.active_optional_features)
         
@@ -220,14 +223,14 @@ class OpsSandbox:
         self.receipts[idempotency_key] = receipt
         return action
 
-    def check_deterministic_predicates(self, mission: Mission) -> Dict[str, bool]:
+    def check_deterministic_predicates(self, mission: Mission) -> Dict[str, Any]:
         """
         Pure deterministic verification of release criteria.
         Gemini is NEVER allowed to declare success or waive required predicates.
         """
         results = {
             "smoke_check_passed": bool(self.smoke_check_passed),
-            "critical_api_operational": bool(self.current_revision == self.last_good_revision or len(self.repair_work_items) > 0),
+            "critical_api_operational": self.critical_api_operational,
         }
         all_passed = all(results.get(pred, False) for pred in mission.required_predicates)
         return {

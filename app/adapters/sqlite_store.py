@@ -73,14 +73,23 @@ class SQLiteStore(MissionRepository, EventRepository, ActionRepository, Checkpoi
     def _get_connection(self) -> sqlite3.Connection:
         if self._persistent_conn is not None:
             return self._persistent_conn
-        conn = sqlite3.connect(self.db_path, timeout=10.0, check_same_thread=False)
+        conn = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA busy_timeout = 30000;")
+        except Exception:
+            pass
         return conn
 
     def _init_db(self):
         with self._lock:
             conn = self._get_connection()
             with conn:
+                if self.db_path != ":memory:":
+                    try:
+                        conn.execute("PRAGMA journal_mode = WAL;")
+                    except Exception:
+                        pass
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS missions (
                         id TEXT PRIMARY KEY,

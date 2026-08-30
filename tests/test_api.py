@@ -17,7 +17,9 @@ async def test_health_check_endpoint():
         assert data["engine"] == ENGINE_NAME
         assert data["detector"] == DETECTOR_NAME
         assert "state_backend" in data
-        assert "firestore_connected" in data
+        assert "firestore_configured" in data
+        assert "firestore_active" in data
+        assert "gemini_configured" in data
 
 
 @pytest.mark.asyncio

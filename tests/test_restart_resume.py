@@ -31,6 +31,7 @@ async def test_restart_resumes_without_duplicate_actions():
         chk1 = store1.get_checkpoint(mission_id)
         assert len(chk1.completed_idempotency_keys) == 2
         initial_keys = list(chk1.completed_idempotency_keys)
+        snapshot_after_step1 = sandbox1.get_state_snapshot()
 
         # SIMULATE CRASH & WORKER RESTART: Create brand new instances from the same database file
         store2 = SQLiteStore(db_path)
@@ -49,6 +50,13 @@ async def test_restart_resumes_without_duplicate_actions():
         assert reconcile_result["completed_actions_count"] == 2
         assert reconcile_result["completed_idempotency_keys"] == initial_keys
 
+        # Ensure sandbox2 reconstructed the exact snapshot from Session 1
+        snapshot_reconstructed = sandbox2.get_state_snapshot()
+        assert snapshot_reconstructed["current_revision"] == snapshot_after_step1["current_revision"]
+        assert snapshot_reconstructed["last_good_revision"] == snapshot_after_step1["last_good_revision"]
+        assert snapshot_reconstructed["active_optional_features"] == snapshot_after_step1["active_optional_features"]
+        assert snapshot_reconstructed["repair_items_count"] == snapshot_after_step1["repair_items_count"]
+
         # Ensure sandbox2 now has cached receipts from session 1
         for key in initial_keys:
             assert key in sandbox2.executed_actions
@@ -62,7 +70,7 @@ async def test_restart_resumes_without_duplicate_actions():
             idempotency_key=initial_keys[0],
         )
         assert repeat_act.idempotency_key == initial_keys[0]
-        assert len(sandbox2.repair_work_items) == 0  # Not re-mutated
+        assert len(sandbox2.repair_work_items) == 1  # Exactly 1 item preserved, no duplicate item added
 
         # Resume Step 2 to completion
         step2_res = await orch2.run_step(mission_id)

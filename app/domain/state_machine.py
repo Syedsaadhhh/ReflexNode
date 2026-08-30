@@ -20,6 +20,7 @@ VALID_MISSION_TRANSITIONS: Set[Tuple[MissionStatus, MissionStatus]] = {
     (MissionStatus.GREEN, MissionStatus.THREATENED),
     (MissionStatus.THREATENED, MissionStatus.AUCTIONING),
     (MissionStatus.AUCTIONING, MissionStatus.EXECUTING),
+    (MissionStatus.AUCTIONING, MissionStatus.FAILED),
     (MissionStatus.EXECUTING, MissionStatus.VERIFYING),
     (MissionStatus.VERIFYING, MissionStatus.GREEN),
     # Failure & Re-auction branches
@@ -30,15 +31,17 @@ VALID_MISSION_TRANSITIONS: Set[Tuple[MissionStatus, MissionStatus]] = {
     (MissionStatus.FAILED, MissionStatus.REAUCTIONING),
     (MissionStatus.REAUCTIONING, MissionStatus.AUCTIONING),
     (MissionStatus.REAUCTIONING, MissionStatus.EXECUTING),
+    (MissionStatus.REAUCTIONING, MissionStatus.FAILED),
 }
 
 # Valid (from_status, to_status) transitions for Award
 VALID_AWARD_TRANSITIONS: Set[Tuple[AwardStatus, AwardStatus]] = {
     (AwardStatus.PROPOSED, AwardStatus.COMMITTED),
+    (AwardStatus.PROPOSED, AwardStatus.FAILED),
+    (AwardStatus.PROPOSED, AwardStatus.STALE),
     (AwardStatus.COMMITTED, AwardStatus.EXECUTING),
     (AwardStatus.EXECUTING, AwardStatus.COMPLETED),
     # Invalidation / Decommitment branches
-    (AwardStatus.PROPOSED, AwardStatus.STALE),
     (AwardStatus.COMMITTED, AwardStatus.STALE),
     (AwardStatus.EXECUTING, AwardStatus.STALE),
     (AwardStatus.COMMITTED, AwardStatus.DECOMMITTED),

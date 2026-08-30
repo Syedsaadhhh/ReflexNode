@@ -38,9 +38,9 @@ class AgentBidResponse(BaseModel):
     """Typed Pydantic schema for Gemini structured output."""
     can_fulfill: bool = Field(description="True if agent can offer relevant capabilities for this work package")
     offered_capabilities: List[str] = Field(default_factory=list, description="Specific capabilities offered from agent's allowlist")
-    duration_minutes: float = Field(default=5.0, description="Estimated completion duration in minutes")
-    cost: float = Field(default=1.0, description="Estimated compute / operational cost")
-    risk: float = Field(default=0.1, description="Estimated risk factor between 0.0 and 1.0")
+    duration_minutes: Optional[float] = Field(default=5.0, description="Estimated completion duration in minutes")
+    cost: Optional[float] = Field(default=1.0, description="Estimated compute / operational cost")
+    risk: Optional[float] = Field(default=0.1, description="Estimated risk factor between 0.0 and 1.0")
     rationale: str = Field(default="", description="Technical rationale for bid or decline")
 
 
@@ -56,9 +56,9 @@ class CapabilityAgent:
     ):
         self.card = card
         self.google_api_key = google_api_key
-        self.model_name = model_name
-        self.fallback_model_name = fallback_model_name
-        self.effective_model = model_name
+        self.model_name = model_name or "gemini-3.5-flash"
+        self.fallback_model_name = fallback_model_name or "gemini-3-flash-preview"
+        self.effective_model = self.model_name
         self.session_id = f"sess_{card.id}_{uuid.uuid4().hex[:6]}"
         self._system_prompt = self._build_system_prompt()
         self._genai_client = None
@@ -169,41 +169,54 @@ Boundary Rules:
 
     async def _execute_with_model_fallback(self, prompt: str) -> Tuple[Optional[AgentBidResponse], str]:
         """
-        Attempts primary model first. If model access/quota/billing error occurs,
-        falls back to secondary model (gemini-3-flash-preview).
+        Attempts primary model first. If transient 429/5xx errors occur, retries with exponential backoff.
+        If model access/quota/billing error occurs, falls back to secondary Gemini 3.5+ model (gemini-3-flash-preview).
         Includes 1 schema-repair attempt per model.
+        Never falls back to a model below Gemini 3.5.
         """
+        # Ensure only Gemini 3.5+ models are in candidate list
+        allowed_prefix = ("gemini-3", "gemini-3.5", "gemini-3-flash-preview")
         models_to_try = [self.model_name]
         if self.fallback_model_name and self.fallback_model_name != self.model_name:
-            models_to_try.append(self.fallback_model_name)
+            if any(self.fallback_model_name.startswith(p) for p in allowed_prefix):
+                models_to_try.append(self.fallback_model_name)
 
         for model_candidate in models_to_try:
-            try:
+            for attempt in range(3):
                 try:
-                    raw_text = await asyncio.to_thread(self._call_gemini_sync, prompt, model_candidate)
-                except TypeError:
-                    raw_text = await asyncio.to_thread(self._call_gemini_sync, prompt)
-
-                parsed = AgentBidResponse.model_validate_json(raw_text)
-                self.effective_model = model_candidate
-                return parsed, model_candidate
-            except Exception as e:
-                err_str = str(e).lower()
-                is_access_or_quota = any(k in err_str for k in ["not_found", "quota", "resource_exhausted", "permission_denied", "access"])
-                
-                if not is_access_or_quota:
                     try:
-                        retry_prompt = prompt + "\n\nCRITICAL: Return valid JSON strictly adhering to schema."
+                        raw_text = await asyncio.to_thread(self._call_gemini_sync, prompt, model_candidate)
+                    except TypeError:
+                        raw_text = await asyncio.to_thread(self._call_gemini_sync, prompt)
+
+                    parsed = AgentBidResponse.model_validate_json(raw_text)
+                    self.effective_model = model_candidate
+                    return parsed, model_candidate
+                except Exception as e:
+                    err_str = str(e).lower()
+                    is_transient = any(k in err_str for k in ["429", "500", "503", "unavailable", "rate_limit", "resource_exhausted"])
+                    is_access_or_quota = any(k in err_str for k in ["not_found", "quota", "permission_denied", "access", "billing"])
+
+                    if is_transient and attempt < 2:
+                        await asyncio.sleep(0.3 * (2 ** attempt))
+                        continue
+
+                    if not is_access_or_quota and not is_transient:
                         try:
-                            raw_text = await asyncio.to_thread(self._call_gemini_sync, retry_prompt, model_candidate)
-                        except TypeError:
-                            raw_text = await asyncio.to_thread(self._call_gemini_sync, retry_prompt)
-                        parsed = AgentBidResponse.model_validate_json(raw_text)
-                        self.effective_model = model_candidate
-                        return parsed, model_candidate
-                    except Exception:
-                        pass
-                continue
+                            retry_prompt = prompt + "\n\nCRITICAL: Return valid JSON strictly adhering to schema."
+                            try:
+                                raw_text = await asyncio.to_thread(self._call_gemini_sync, retry_prompt, model_candidate)
+                            except TypeError:
+                                raw_text = await asyncio.to_thread(self._call_gemini_sync, retry_prompt)
+                            parsed = AgentBidResponse.model_validate_json(raw_text)
+                            self.effective_model = model_candidate
+                            return parsed, model_candidate
+                        except Exception:
+                            pass
+                        break
+
+                    if is_access_or_quota:
+                        break
 
         return None, self.model_name
 
@@ -237,14 +250,18 @@ As {self.card.name}, evaluate if you can fulfill any required capabilities. Retu
             if c in self.card.capabilities and c in work_package.required_capabilities
         ]
 
+        duration = parsed.duration_minutes if parsed.duration_minutes is not None else self.card.estimated_minutes
+        cost = parsed.cost if parsed.cost is not None else 1.0
+        risk = parsed.risk if parsed.risk is not None else self.card.risk
+
         if not parsed.can_fulfill or not authorized_offered:
             return Bid(
                 work_package_id=work_package.id,
                 agent_id=self.card.id,
                 offered_capabilities=[],
-                duration_minutes=parsed.duration_minutes or self.card.estimated_minutes,
-                cost=parsed.cost or 1.0,
-                risk=parsed.risk or self.card.risk,
+                duration_minutes=duration,
+                cost=cost,
+                risk=risk,
                 rationale=parsed.rationale or "Agent declined by Gemini policy evaluation.",
                 source="gemini",
                 world_version=work_package.world_version,
@@ -255,9 +272,9 @@ As {self.card.name}, evaluate if you can fulfill any required capabilities. Retu
             work_package_id=work_package.id,
             agent_id=self.card.id,
             offered_capabilities=authorized_offered,
-            duration_minutes=parsed.duration_minutes or self.card.estimated_minutes,
-            cost=parsed.cost or 1.0,
-            risk=parsed.risk or self.card.risk,
+            duration_minutes=duration,
+            cost=cost,
+            risk=risk,
             rationale=parsed.rationale or f"Gemini bid for {self.card.name}",
             source="gemini",
             world_version=work_package.world_version,
@@ -276,8 +293,8 @@ class AgentFactory:
     ):
         self.cards = load_agent_cards()
         self.google_api_key = google_api_key
-        self.model_name = model_name
-        self.fallback_model_name = fallback_model_name
+        self.model_name = model_name or "gemini-3.5-flash"
+        self.fallback_model_name = fallback_model_name or "gemini-3-flash-preview"
         self.agents: Dict[str, CapabilityAgent] = {
             aid: CapabilityAgent(
                 card,
