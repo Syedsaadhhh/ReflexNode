@@ -46,6 +46,10 @@ def test_gemini_model_generation_validation():
     assert is_gemini_35_or_newer("gemini-1.5-pro") is False
     assert is_gemini_35_or_newer("gemini-1.5-flash") is False
     assert is_gemini_35_or_newer("claude-3-opus") is False
+    assert is_gemini_35_or_newer("gemini-3.5garbage") is False
+    assert is_gemini_35_or_newer("gemini-4@untrusted") is False
+    assert is_gemini_35_or_newer("gemini-3..5-flash") is False
+    assert is_gemini_35_or_newer("gemini-3.5-flash-") is False
     assert is_gemini_35_or_newer("") is False
     assert is_gemini_35_or_newer(None) is False
 
@@ -104,18 +108,36 @@ async def test_non_compliant_fallback_does_not_count_as_gemini_bid():
 
 @pytest.mark.asyncio
 async def test_backrunner_rejects_green_without_smoke_check_receipt():
-    """Prove that even if mission is GREEN and booleans are true, missing smoke receipt yields RECOVERY_FAILED."""
+    """A GREEN state without the final smoke receipt must fail closed."""
     store = SQLiteStore(":memory:")
     orch = MissionOrchestrator(store=store, use_gemini=False)
     mission = orch.seed_initial_mission("m_no_receipt")
     bridge = BackRunnerBridge(orchestrator=orch, autonomy_level=3)
 
-    # Force mission state to GREEN and booleans to True without saving a run_smoke_check Action receipt
-    mission.status = MissionStatus.GREEN
-    store.save_mission(mission)
-    orch.sandbox.smoke_check_passed = True
-    orch.sandbox.current_revision = orch.sandbox.last_good_revision
-    orch.sandbox.executed_actions.clear()  # No smoke check action
+    # Let recovery run normally, then remove the smoke receipt immediately
+    # after the second step and before Back-Runner performs its final check.
+    original_run_step = orch.run_step
+    step_count = 0
+
+    async def run_step_without_final_receipt(mission_id):
+        nonlocal step_count
+        step_count += 1
+        result = await original_run_step(mission_id)
+        if step_count == 2:
+            checkpoint = store.get_checkpoint(mission_id)
+            checkpoint.completed_idempotency_keys = [
+                key for key in checkpoint.completed_idempotency_keys
+                if "smoke" not in key
+            ]
+            store.save_checkpoint(checkpoint)
+            orch.sandbox.executed_actions = {
+                key: action
+                for key, action in orch.sandbox.executed_actions.items()
+                if action.tool != "run_smoke_check"
+            }
+        return result
+
+    orch.run_step = run_step_without_final_receipt
 
     # Run rehearsal
     result = await bridge.run_release_rehearsal(
@@ -127,15 +149,10 @@ async def test_backrunner_rejects_green_without_smoke_check_receipt():
     events = store.get_events(mission.id)
     resolved_events = [e for e in events if e.type == "DETECTION_RESOLVED"]
     
-    chk = store.get_checkpoint(mission.id)
-    has_receipt = any(
-        (store.get_action_by_idempotency_key(k) or orch.sandbox.executed_actions.get(k) or MagicMock(tool="")).tool == "run_smoke_check"
-        for k in (chk.completed_idempotency_keys if chk else [])
-    )
-    if not has_receipt:
-        assert result["status"] == "RECOVERY_FAILED"
-        assert bridge.status == BackRunnerStatus.DEGRADED
-        assert len(resolved_events) == 0
+    assert result["status"] == "RECOVERY_FAILED"
+    assert bridge.status == BackRunnerStatus.DEGRADED
+    assert len(resolved_events) == 0
+    assert any(e.type == "RECOVERY_FAILED" for e in events)
 
 
 # =========================================================================

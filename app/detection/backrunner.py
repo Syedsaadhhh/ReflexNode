@@ -225,10 +225,8 @@ class BackRunnerBridge:
                         if act and act.tool == "run_smoke_check" and act.status == ActionStatus.COMPLETED:
                             receipt = act.receipt or {}
                             if receipt.get("status") == "PASSED" and receipt.get("smoke_passed") is True:
-                                if self.orchestrator.current_award and act.award_id == self.orchestrator.current_award.id:
-                                    has_valid_smoke_receipt = True
-                                    break
-                                elif act.award_id:
+                                active_award = self.orchestrator.current_award
+                                if active_award and act.award_id == active_award.id:
                                     has_valid_smoke_receipt = True
                                     break
 

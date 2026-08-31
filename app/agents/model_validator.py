@@ -21,8 +21,13 @@ def parse_gemini_generation(model_name: Optional[str]) -> Optional[Tuple[int, in
     if cleaned.startswith("models/"):
         cleaned = cleaned[len("models/"):]
 
-    # Match gemini-<major>(.<minor>)?
-    match = re.match(r"^gemini-(\d+)(?:\.(\d+))?", cleaned, re.IGNORECASE)
+    # Match the complete model identifier. A suffix is allowed only after a
+    # hyphen, so malformed values such as "gemini-3.5garbage" fail closed.
+    match = re.fullmatch(
+        r"gemini-(\d+)(?:\.(\d+))?(?:-[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)?",
+        cleaned,
+        re.IGNORECASE,
+    )
     if not match:
         return None
 

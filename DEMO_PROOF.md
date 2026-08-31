@@ -1,4 +1,4 @@
-# DEMO PROOF — Reflex Node
+# Reflex Node: demo proof
 
 ## Structured Evidence
 ```json
@@ -62,7 +62,7 @@
 
 ---
 
-## Truth-Derived Subsystem Ledger
+## What this run actually used
 - **Deterministic Solver & Core Loop**: **PASSED** (OR-Tools CP-SAT + SQLite / Firestore + Ops Sandbox)
 - **Signal Bridge Child Process**: **PASSED** (`scripts/demo_release_job.py` executed via `asyncio.create_subprocess_exec`)
 - **Live Gemini API (3.5+)**: **PASSED**

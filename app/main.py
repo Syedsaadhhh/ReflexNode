@@ -1,11 +1,19 @@
 """FastAPI application entry point and SSE server for Reflex Node."""
-import os
 import asyncio
 import json
+import os
+import sys
 import time
 from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
+
+# Support both documented launch styles from the repository root:
+#   python -m app.main
+#   python app/main.py
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware

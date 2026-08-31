@@ -220,7 +220,7 @@ async def main():
 
     # Save Markdown proof document with observed model IDs
     proof_path = Path(__file__).resolve().parent.parent / "DEMO_PROOF.md"
-    proof_content = f"""# DEMO PROOF — Reflex Node
+    proof_content = f"""# Reflex Node: demo proof
 
 ## Structured Evidence
 ```json
@@ -248,7 +248,7 @@ async def main():
 
 ---
 
-## Truth-Derived Subsystem Ledger
+## What this run actually used
 - **Deterministic Solver & Core Loop**: **PASSED** (OR-Tools CP-SAT + SQLite / Firestore + Ops Sandbox)
 - **Signal Bridge Child Process**: **PASSED** (`scripts/demo_release_job.py` executed via `asyncio.create_subprocess_exec`)
 - **Live Gemini API (3.5+)**: {'**PASSED**' if (use_gemini and gemini_bids_count >= 2) else '**BLOCKED / NOT_TESTED_IN_THIS_RUN**'}
