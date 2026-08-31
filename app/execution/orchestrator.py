@@ -203,7 +203,7 @@ class MissionOrchestrator:
                 await self.emit_event(Event(
                     type=f"BID_{b.status.value}",
                     mission_id=mission.id,
-                    payload={"agent_id": b.agent_id, "offered": b.offered_capabilities, "risk": b.risk, "rationale": b.rationale, "source": b.source},
+                    payload={"agent_id": b.agent_id, "offered": b.offered_capabilities, "risk": b.risk, "rationale": b.rationale, "source": b.source, "model_id": b.model_id},
                     trace_id=self.trace_id,
                 ))
 
@@ -412,7 +412,7 @@ class MissionOrchestrator:
                 await self.emit_event(Event(
                     type=f"BID_{b.status.value}",
                     mission_id=mission.id,
-                    payload={"agent_id": b.agent_id, "offered": b.offered_capabilities, "risk": b.risk, "rationale": b.rationale, "source": b.source},
+                    payload={"agent_id": b.agent_id, "offered": b.offered_capabilities, "risk": b.risk, "rationale": b.rationale, "source": b.source, "model_id": b.model_id},
                     trace_id=self.trace_id,
                 ))
 

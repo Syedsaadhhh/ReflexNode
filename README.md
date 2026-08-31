@@ -37,7 +37,7 @@ However, LLMs alone cannot be trusted with autonomous execution permissions. Ref
 ## 4. Google Technologies Used
 
 - **Primary Gemini Model:** `gemini-3.5-flash` via `google-genai` (v2.3.0) with Pydantic structured output.
-- **No-Billing Fallback Model:** `gemini-3-flash-preview` (automated resilience fallback on quota/access limits; never falls back to legacy models).
+- **Model Fallback Policy:** Strict Gemini 3.5+ generation validator (`is_gemini_35_or_newer`). Model fallback is disabled by default unless an explicitly configured, verified Gemini 3.5+ model is provided. Legacy and Gemini 3.0 preview models are rejected.
 - **Google Agent Framework:** Google GenAI SDK (`google-genai`).
 - **Cloud Infrastructure Service:** Google Cloud Firestore (Project `reflexnode-2787c` / `(default)` database) with Application Default Credentials (ADC) and atomic transactional CAS updates.
 - **Constraint Solver:** Google OR-Tools CP-SAT (`ortools` v9.15.6755).
@@ -116,7 +116,7 @@ flowchart TD
     Orch --> StateMach
     Orch --> Auction
     Auction -->|Concurrent Request| Agents
-    Agents -->|Typed Bids (source: gemini)| Auction
+    Agents -->|Typed Bids (source: gemini, model: gemini-3.5-flash)| Auction
     Auction --> CPSAT
     CPSAT -->|Award + Evidence| Orch
     Orch --> ExecPolicy
@@ -132,7 +132,7 @@ flowchart TD
 ReflexNode/
 ├── app/
 │   ├── adapters/          # Persistence (Firestore, SQLite) and Sandbox
-│   ├── agents/            # Four Gemini Capability Agents & Cards
+│   ├── agents/            # Four Gemini Capability Agents, Cards, and 3.5+ Validator
 │   ├── broker/            # Auction House & OR-Tools CP-SAT Solver
 │   ├── detection/         # Back-Runner Signal Bridge & Subprocess Adapter
 │   ├── domain/            # Domain models (Mission, Bid, Award, Action)
@@ -146,12 +146,12 @@ ReflexNode/
 ├── scripts/
 │   ├── demo_release_job.py            # Real child process release command
 │   ├── preflight.py                   # Preflight environment check
-│   ├── verify_live_gemini.py          # Live Gemini 3.5 bidding verification
+│   ├── verify_live_gemini.py          # Live Gemini 3.5+ bidding verification
 │   ├── verify_firestore_roundtrip.py  # Live Firestore read/write/CAS proof
 │   ├── run_golden_demo.py             # Headless golden demo runner
 │   ├── verify_demo_proof.py           # Structured proof automated verification
-│   └── secret_scan.py                 # Secret scanner with safe metadata reporting
-├── tests/                             # 40 comprehensive unit & regression tests
+│   └── secret_scan.py                 # Read-only secret scanner with safe metadata reporting
+├── tests/                             # 43 comprehensive unit & regression tests
 ├── .env.example                       # Blank configuration template
 ├── .gitignore                         # Secret and cache ignore rules
 ├── LICENSE                            # MIT License (Syed Muhammad Saad)
@@ -194,7 +194,7 @@ EVENT_TRANSPORT=local
 python scripts/preflight.py
 ```
 
-### 4. Run Full Test Suite (40 Tests)
+### 4. Run Full Test Suite (43 Tests)
 ```bash
 pytest -q
 ```
@@ -218,7 +218,7 @@ python scripts/verify_firestore_roundtrip.py
 # Deterministic local run
 python scripts/run_golden_demo.py --deterministic
 
-# Live Gemini + Firestore run
+# Live Gemini (3.5+) + Firestore run
 python scripts/run_golden_demo.py --real-gemini --backend=firestore
 ```
 
@@ -240,14 +240,14 @@ Open **`http://localhost:8000`** in your browser and click **`START RELEASE REHE
 | Claim | Source File | Test File | Verification Evidence |
 | :--- | :--- | :--- | :--- |
 | **Real child process failure detection** | `app/detection/release_process.py` | `tests/test_backrunner_detection.py` | `test_nonzero_exit_produces_normalized_detection` PASSED |
-| **Truth-enforced resolution check** | `app/detection/backrunner.py` | `tests/test_truth_enforcement.py` | `test_backrunner_never_emits_resolved_when_recovery_fails` PASSED |
+| **Smoke check receipt enforcement** | `app/detection/backrunner.py` | `tests/test_truth_enforcement.py` | `test_backrunner_rejects_green_without_smoke_check_receipt` PASSED |
+| **Gemini 3.5+ generation validator** | `app/agents/model_validator.py` | `tests/test_truth_enforcement.py` | `test_gemini_model_generation_validation` PASSED |
+| **Gemini 3.0 preview rejection** | `scripts/verify_demo_proof.py` | `tests/test_truth_enforcement.py` | `test_proof_verification_rejects_gemini_30_only_models` PASSED |
+| **Read-only secret scanner** | `scripts/secret_scan.py` | `tests/test_truth_enforcement.py` | `test_secret_scanner_is_strictly_read_only` PASSED |
 | **Graceful infeasible re-auction** | `app/execution/orchestrator.py` | `tests/test_truth_enforcement.py` | `test_infeasible_reauction_returns_structured_failure_without_exception` PASSED |
 | **Runtime CAS on all transitions** | `app/execution/orchestrator.py` | `tests/test_truth_enforcement.py` | `test_recovery_executes_real_cas_operations` (8 sequential CAS calls verified) |
-| **CAS stale conflict rejection** | `app/execution/orchestrator.py` | `tests/test_truth_enforcement.py` | `test_cas_conflict_fails_closed` PASSED |
 | **Exact sandbox restart reconstruction** | `app/execution/reconciler.py` | `tests/test_truth_enforcement.py` | `test_reconciler_reconstructs_exact_sandbox_snapshot_without_reexecution` PASSED |
 | **Four separate GenAI SDK agents** | `app/agents/factory.py` | `tests/test_factory_agents.py` | `test_four_separate_agents_with_distinct_identity` PASSED |
-| **Gemini numeric zero preservation** | `app/agents/factory.py` | `tests/test_truth_enforcement.py` | `test_gemini_zero_numeric_values_preserved` PASSED |
-| **OR-Tools CP-SAT coalition solver** | `app/broker/solver.py` | `tests/test_solver.py` | `test_required_capabilities_covered` PASSED |
 | **Live Firestore Roundtrip & CAS** | `app/adapters/firestore_store.py` | `scripts/verify_firestore_roundtrip.py` | `verify_firestore` PASSED |
 | **Structured proof anti-contradiction** | `scripts/verify_demo_proof.py` | `tests/test_truth_enforcement.py` | `test_proof_verification_rejects_contradictions` PASSED |
 

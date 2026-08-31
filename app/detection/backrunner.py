@@ -7,7 +7,7 @@ from app.detection.models import BackRunnerStatus, ObservedSignal, Detection
 from app.detection.release_process import ReleaseProcessAdapter
 from app.detection.detector import DeploymentFailureDetector
 from app.detection.dedupe import SignalDeduplicator
-from app.domain.models import Event, MissionStatus
+from app.domain.models import Event, MissionStatus, ActionStatus
 from app.execution.orchestrator import MissionOrchestrator
 
 
@@ -52,7 +52,7 @@ class BackRunnerBridge:
         """
         Executes a real release child process, detects failure, verifies autonomy level,
         and triggers the Fallback Assembly orchestrator.
-        Enforces strict truth verification on recovery completion.
+        Enforces strict truth verification on recovery completion including smoke-check receipt.
         """
         correlation_id = f"corr_{uuid.uuid4().hex[:8]}"
         self.active_correlation_id = correlation_id
@@ -203,18 +203,37 @@ class BackRunnerBridge:
             # 11. Advance recovery lifecycle: Step 2 (Repair unavailable -> Award 2 -> Green)
             res2 = await self.orchestrator.run_step(mission_id)
 
-            # 12. Truth-Enforced Resolution Verification
+            # 12. Strict Truth-Enforced Resolution Verification
             persisted_mission = self.orchestrator.store.get_mission(mission_id)
             sandbox = self.orchestrator.sandbox
             
             # Check 1: Persisted mission exists and status is exactly GREEN
             # Check 2: Deterministic predicates passed
-            # Check 3: Smoke check passed in sandbox
+            # Check 3: Sandbox smoke_check_passed boolean is True
+            # Check 4: Explicit smoke-check action receipt exists in store/sandbox with status "PASSED" and smoke_passed=True
             is_truly_green = False
+            has_valid_smoke_receipt = False
+
             if persisted_mission and persisted_mission.status == MissionStatus.GREEN:
                 pred_eval = sandbox.check_deterministic_predicates(persisted_mission)
                 if pred_eval.get("passed") and sandbox.smoke_check_passed:
-                    is_truly_green = True
+                    # Verify actual smoke check receipt
+                    checkpoint = self.orchestrator.store.get_checkpoint(mission_id)
+                    completed_keys = checkpoint.completed_idempotency_keys if checkpoint else list(sandbox.executed_actions.keys())
+                    for ikey in completed_keys:
+                        act = self.orchestrator.store.get_action_by_idempotency_key(ikey) or sandbox.executed_actions.get(ikey)
+                        if act and act.tool == "run_smoke_check" and act.status == ActionStatus.COMPLETED:
+                            receipt = act.receipt or {}
+                            if receipt.get("status") == "PASSED" and receipt.get("smoke_passed") is True:
+                                if self.orchestrator.current_award and act.award_id == self.orchestrator.current_award.id:
+                                    has_valid_smoke_receipt = True
+                                    break
+                                elif act.award_id:
+                                    has_valid_smoke_receipt = True
+                                    break
+
+                    if has_valid_smoke_receipt:
+                        is_truly_green = True
 
             if is_truly_green:
                 self.status = BackRunnerStatus.MONITORING
@@ -240,7 +259,9 @@ class BackRunnerBridge:
             else:
                 self.status = BackRunnerStatus.DEGRADED
                 failure_reason = "Recovery failed to restore release to GREEN state."
-                if res2.get("status") == "REAUCTION_FAILED":
+                if not has_valid_smoke_receipt and persisted_mission and persisted_mission.status == MissionStatus.GREEN:
+                    failure_reason = "Recovery verification rejected: missing or unverified smoke check receipt."
+                elif res2.get("status") == "REAUCTION_FAILED":
                     failure_reason = f"Re-auction failed: {res2.get('reason', 'Infeasible')}"
                 elif res1.get("step") == "AUCTION_FAILED":
                     failure_reason = f"Initial auction failed: {res1.get('reason', 'Infeasible')}"

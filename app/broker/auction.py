@@ -38,7 +38,7 @@ class AuctionHouse:
         self,
         work_package: WorkPackage,
         use_gemini: bool = False,
-        timeout_seconds: float = 8.0,
+        timeout_seconds: float = 45.0,
         provided_bids: Optional[List[Bid]] = None,
     ) -> Tuple[Award, List[Bid]]:
         """
@@ -50,8 +50,10 @@ class AuctionHouse:
         else:
             agents = list(self.agent_factory.agents.values())
             
-            # Concurrent bid solicitation
-            async def fetch_bid(agent):
+            # Concurrent bid solicitation with micro-stagger for free-tier rate limit smoothing
+            async def fetch_bid(idx: int, agent):
+                if use_gemini and idx > 0:
+                    await asyncio.sleep(idx * 0.2)
                 try:
                     return await asyncio.wait_for(
                         agent.generate_bid(work_package, use_gemini=use_gemini),
@@ -68,11 +70,12 @@ class AuctionHouse:
                         risk=1.0,
                         rationale=f"Bid timed out or failed: {e}",
                         source="fallback_after_error",
+                        model_id="",
                         world_version=work_package.world_version,
                         status=BidStatus.DECLINED,
                     )
 
-            raw_bids = await asyncio.gather(*[fetch_bid(agent) for agent in agents])
+            raw_bids = await asyncio.gather(*[fetch_bid(i, agent) for i, agent in enumerate(agents)])
         
         validated_bids = self.validate_bids(raw_bids, work_package)
         cards = self.agent_factory.get_all_cards()

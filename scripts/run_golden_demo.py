@@ -32,6 +32,7 @@ from app.adapters.local_events import LocalEventTransport
 from app.adapters.ops_sandbox import OpsSandbox
 from app.adapters.github_issues import GitHubIssueAdapter
 from app.agents.factory import AgentFactory
+from app.agents.model_validator import is_gemini_35_or_newer
 from app.execution.orchestrator import MissionOrchestrator
 from app.detection.backrunner import BackRunnerBridge
 from app.domain.models import BidStatus
@@ -52,10 +53,10 @@ async def main():
         use_gemini = False
     elif args.real_gemini:
         selected_backend = args.backend or STATE_BACKEND or "sqlite"
-        use_gemini = bool(GEMINI_API_KEY)
+        use_gemini = bool(GEMINI_API_KEY) and is_gemini_35_or_newer(GEMINI_MODEL)
     else:
         selected_backend = args.backend or STATE_BACKEND or "sqlite"
-        use_gemini = bool(GEMINI_API_KEY)
+        use_gemini = bool(GEMINI_API_KEY) and is_gemini_35_or_newer(GEMINI_MODEL)
     
     print("\n=======================================================")
     print(f"  {PRODUCT_NAME.upper()} — AUTONOMOUS RELEASE RECOVERY CREW ")
@@ -125,11 +126,23 @@ async def main():
     run_events = [e for e in all_events if e.trace_id == orchestrator.trace_id]
     checkpoint = store.get_checkpoint(args.mission_id)
 
-    # Bid source analysis strictly for this execution's trace
+    # Bid source analysis strictly for this execution's trace and compliant 3.5+ model
     bid_events = [e for e in run_events if e.type.startswith("BID_")]
-    gemini_bids_count = sum(1 for e in bid_events if e.payload.get("source") == "gemini")
+    gemini_bids_count = sum(
+        1 for e in bid_events
+        if e.payload.get("source") == "gemini" and is_gemini_35_or_newer(e.payload.get("model_id"))
+    )
     det_bids_count = sum(1 for e in bid_events if e.payload.get("source") == "deterministic_test")
-    fallback_bids_count = sum(1 for e in bid_events if e.payload.get("source") == "fallback_after_error")
+    fallback_bids_count = sum(
+        1 for e in bid_events
+        if e.payload.get("source") == "fallback_after_error" or (e.payload.get("source") == "gemini" and not is_gemini_35_or_newer(e.payload.get("model_id")))
+    )
+
+    observed_models = sorted(list(set([
+        e.payload.get("model_id") for e in bid_events
+        if e.payload.get("source") == "gemini" and is_gemini_35_or_newer(e.payload.get("model_id"))
+    ])))
+    effective_model_ids = observed_models if (use_gemini and observed_models) else ([GEMINI_MODEL] if (use_gemini and is_gemini_35_or_newer(GEMINI_MODEL)) else ["deterministic_baseline"])
 
     # If firestore, record and verify proof run document
     proof_doc_path = ""
@@ -145,6 +158,7 @@ async def main():
             "first_coalition": result.get("step1", {}).get("selected_agents", []),
             "second_coalition": result.get("step2", {}).get("selected_agents", []),
             "gemini_bids_count": gemini_bids_count,
+            "effective_model_ids": effective_model_ids,
             "world_version": final_mission.world_version if final_mission else 1,
             "timestamp": time.time(),
         })
@@ -163,6 +177,7 @@ async def main():
     print(f"Trace ID             : {orchestrator.trace_id}")
     print(f"Correlation ID       : {result.get('correlation_id', '-')}")
     print(f"Bid Sources          : Gemini={gemini_bids_count}, Deterministic={det_bids_count}, Fallback={fallback_bids_count}")
+    print(f"Effective Model IDs  : {effective_model_ids}")
     print(f"Total Duration       : {elapsed:.2f}s")
     if proof_doc_path:
         print(f"Firestore Proof Doc  : {proof_doc_path} (Read-back confirmed: {firestore_read_confirmed})")
@@ -174,7 +189,7 @@ async def main():
         "product": PRODUCT_NAME,
         "engine": ENGINE_NAME,
         "detector": DETECTOR_NAME,
-        "execution_mode": "real_gemini" if use_gemini else "deterministic",
+        "execution_mode": "real_gemini" if (use_gemini and gemini_bids_count >= 2) else "deterministic",
         "selected_persistence_backend": selected_backend,
         "mission_id": args.mission_id,
         "trace_id": orchestrator.trace_id,
@@ -191,7 +206,7 @@ async def main():
         "gemini_bids_count": gemini_bids_count,
         "deterministic_bids_count": det_bids_count,
         "fallback_bids_count": fallback_bids_count,
-        "effective_model_ids": [a.effective_model for a in factory.agents.values()],
+        "effective_model_ids": effective_model_ids,
         "firestore_proof_document_path": proof_doc_path,
         "firestore_write_read_confirmed": firestore_read_confirmed,
         "process_exit_code": result.get("detection", {}).get("evidence", {}).get("exit_code", 1),
@@ -203,7 +218,7 @@ async def main():
     with open(json_proof_path, "w", encoding="utf-8") as f:
         json.dump(evidence_dict, f, indent=2)
 
-    # Save Markdown proof document
+    # Save Markdown proof document with observed model IDs
     proof_path = Path(__file__).resolve().parent.parent / "DEMO_PROOF.md"
     proof_content = f"""# DEMO PROOF — Reflex Node
 
@@ -225,7 +240,7 @@ async def main():
 - **Detection Fingerprint**: `{result.get('detection', {}).get('fingerprint')}`
 - **Autonomy Policy**: `Level 3 (Pre-Authorized Low-Risk Autonomous Recovery)`
 - **Persistence Proof**: `{selected_backend.upper()} ({args.mission_id} / world_version={final_mission.world_version if final_mission else 1} / actions={len(checkpoint.completed_idempotency_keys) if checkpoint else 0})`
-- **Model / Provider**: `{'gemini-3.5-flash (Google GenAI SDK)' if use_gemini else 'deterministic-baseline'}`
+- **Model / Provider**: `{(', '.join(effective_model_ids) + ' (Google GenAI SDK)') if (use_gemini and gemini_bids_count >= 2) else 'deterministic-baseline'}`
 - **Bid Counts**: `Gemini={gemini_bids_count}, Deterministic={det_bids_count}, Fallback={fallback_bids_count}`
 - **Total Runtime**: `{elapsed:.2f}s`
 - **Final Status**: `{final_mission.status.value if final_mission else 'UNKNOWN'}`
@@ -236,7 +251,7 @@ async def main():
 ## Truth-Derived Subsystem Ledger
 - **Deterministic Solver & Core Loop**: **PASSED** (OR-Tools CP-SAT + SQLite / Firestore + Ops Sandbox)
 - **Signal Bridge Child Process**: **PASSED** (`scripts/demo_release_job.py` executed via `asyncio.create_subprocess_exec`)
-- **Live Gemini API**: {'**PASSED**' if (use_gemini and gemini_bids_count >= 2) else '**BLOCKED / NOT_TESTED_IN_THIS_RUN**'}
+- **Live Gemini API (3.5+)**: {'**PASSED**' if (use_gemini and gemini_bids_count >= 2) else '**BLOCKED / NOT_TESTED_IN_THIS_RUN**'}
 - **Google Cloud Firestore**: {'**PASSED**' if (selected_backend == 'firestore' and firestore_read_confirmed) else '**BLOCKED / NOT_TESTED_IN_THIS_RUN**'}
 - **Live GitHub Write**: **BLOCKED (CONTROLLED)** (Controlled simulation mode active; live write disabled)
 - **Local Container / Docker**: **BLOCKED** (Docker engine not installed on host machine)

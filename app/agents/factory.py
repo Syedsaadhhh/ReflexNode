@@ -21,6 +21,7 @@ from app.metadata import (
     FRAMEWORK,
 )
 from app.domain.models import AgentCard, WorkPackage, Bid, BidStatus
+from app.agents.model_validator import is_gemini_35_or_newer
 
 # Load agent cards from configuration
 CARDS_FILE = Path(__file__).parent / "cards.json"
@@ -57,7 +58,11 @@ class CapabilityAgent:
         self.card = card
         self.google_api_key = google_api_key
         self.model_name = model_name or "gemini-3.5-flash"
-        self.fallback_model_name = fallback_model_name or "gemini-3-flash-preview"
+        # Only accept fallback models that pass strict Gemini 3.5+ generation validation
+        if fallback_model_name and is_gemini_35_or_newer(fallback_model_name):
+            self.fallback_model_name = fallback_model_name
+        else:
+            self.fallback_model_name = ""
         self.effective_model = self.model_name
         self.session_id = f"sess_{card.id}_{uuid.uuid4().hex[:6]}"
         self._system_prompt = self._build_system_prompt()
@@ -95,6 +100,7 @@ Boundary Rules:
                 risk=1.0,
                 rationale=f"Agent {self.card.name} is unavailable.",
                 source=source,
+                model_id="",
                 world_version=work_package.world_version,
                 status=BidStatus.DECLINED,
             )
@@ -113,6 +119,7 @@ Boundary Rules:
                 risk=self.card.risk,
                 rationale=f"No matching capability for required set: {work_package.required_capabilities}",
                 source=source,
+                model_id="",
                 world_version=work_package.world_version,
                 status=BidStatus.DECLINED,
             )
@@ -147,6 +154,7 @@ Boundary Rules:
             risk=risk,
             rationale=rationale,
             source=source,
+            model_id="",
             world_version=work_package.world_version,
             status=BidStatus.SUBMITTED,
         )
@@ -170,16 +178,20 @@ Boundary Rules:
     async def _execute_with_model_fallback(self, prompt: str) -> Tuple[Optional[AgentBidResponse], str]:
         """
         Attempts primary model first. If transient 429/5xx errors occur, retries with exponential backoff.
-        If model access/quota/billing error occurs, falls back to secondary Gemini 3.5+ model (gemini-3-flash-preview).
+        If model access/quota/billing error occurs, falls back only if an explicitly configured 3.5+ model is present.
         Includes 1 schema-repair attempt per model.
         Never falls back to a model below Gemini 3.5.
         """
-        # Ensure only Gemini 3.5+ models are in candidate list
-        allowed_prefix = ("gemini-3", "gemini-3.5", "gemini-3-flash-preview")
-        models_to_try = [self.model_name]
+        # Ensure only validated Gemini 3.5+ models are in candidate list
+        models_to_try = []
+        if is_gemini_35_or_newer(self.model_name):
+            models_to_try.append(self.model_name)
         if self.fallback_model_name and self.fallback_model_name != self.model_name:
-            if any(self.fallback_model_name.startswith(p) for p in allowed_prefix):
+            if is_gemini_35_or_newer(self.fallback_model_name):
                 models_to_try.append(self.fallback_model_name)
+
+        if not models_to_try:
+            return None, ""
 
         for model_candidate in models_to_try:
             for attempt in range(3):
@@ -198,7 +210,7 @@ Boundary Rules:
                     is_access_or_quota = any(k in err_str for k in ["not_found", "quota", "permission_denied", "access", "billing"])
 
                     if is_transient and attempt < 2:
-                        await asyncio.sleep(0.3 * (2 ** attempt))
+                        await asyncio.sleep(0.4 * (2 ** attempt))
                         continue
 
                     if not is_access_or_quota and not is_transient:
@@ -224,12 +236,12 @@ Boundary Rules:
         """
         Generates a typed Bid using Google GenAI SDK.
         Uses asyncio.to_thread for true asynchronous concurrency, implements model fallback,
-        and labels the bid source accurately.
+        and labels the bid source and effective model_id accurately.
         """
         if not self.card.available:
             return self.generate_bid_deterministic(work_package, source="deterministic_test")
 
-        if not use_gemini or not self._genai_client:
+        if not use_gemini or not self._genai_client or not is_gemini_35_or_newer(self.model_name):
             return self.generate_bid_deterministic(work_package, source="deterministic_test")
 
         prompt = f"""Work Package:
@@ -242,7 +254,8 @@ As {self.card.name}, evaluate if you can fulfill any required capabilities. Retu
 
         parsed, used_model = await self._execute_with_model_fallback(prompt)
         
-        if parsed is None:
+        # If call failed or used model is not compliant 3.5+, mark as fallback_after_error
+        if parsed is None or not is_gemini_35_or_newer(used_model):
             return self.generate_bid_deterministic(work_package, source="fallback_after_error")
 
         authorized_offered = [
@@ -264,6 +277,7 @@ As {self.card.name}, evaluate if you can fulfill any required capabilities. Retu
                 risk=risk,
                 rationale=parsed.rationale or "Agent declined by Gemini policy evaluation.",
                 source="gemini",
+                model_id=used_model,
                 world_version=work_package.world_version,
                 status=BidStatus.DECLINED,
             )
@@ -277,6 +291,7 @@ As {self.card.name}, evaluate if you can fulfill any required capabilities. Retu
             risk=risk,
             rationale=parsed.rationale or f"Gemini bid for {self.card.name}",
             source="gemini",
+            model_id=used_model,
             world_version=work_package.world_version,
             status=BidStatus.SUBMITTED,
         )
@@ -294,7 +309,7 @@ class AgentFactory:
         self.cards = load_agent_cards()
         self.google_api_key = google_api_key
         self.model_name = model_name or "gemini-3.5-flash"
-        self.fallback_model_name = fallback_model_name or "gemini-3-flash-preview"
+        self.fallback_model_name = fallback_model_name if (fallback_model_name and is_gemini_35_or_newer(fallback_model_name)) else ""
         self.agents: Dict[str, CapabilityAgent] = {
             aid: CapabilityAgent(
                 card,

@@ -4,6 +4,11 @@ import json
 import re
 from pathlib import Path
 
+# Add project root to sys.path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.agents.model_validator import is_gemini_35_or_newer
+
 PROOF_JSON_FILE = Path(__file__).resolve().parent.parent / "proof_evidence.json"
 PROOF_MD_FILE = Path(__file__).resolve().parent.parent / "DEMO_PROOF.md"
 
@@ -53,7 +58,7 @@ def verify_proof_evidence(evidence: dict) -> tuple[bool, list[str]]:
     if not preds.get("critical_api_operational"):
         errors.append("Deterministic predicate 'critical_api_operational' is False or missing")
 
-    # 5. Execution Mode & Gemini Gates
+    # 5. Execution Mode & Strict Gemini 3.5+ Gates
     mode = evidence.get("execution_mode")
     gemini_count = evidence.get("gemini_bids_count", 0)
     effective_models = evidence.get("effective_model_ids", [])
@@ -61,10 +66,13 @@ def verify_proof_evidence(evidence: dict) -> tuple[bool, list[str]]:
     if mode == "real_gemini":
         if gemini_count < 2:
             errors.append(f"Real Gemini mode requires >= 2 live Gemini bids, found {gemini_count}")
-        # Enforce Gemini 3.5+ models
+        
+        # Enforce Gemini 3.5+ models on all effective models
+        if not effective_models:
+            errors.append("Real Gemini mode requires non-empty effective_model_ids")
         for m in effective_models:
-            if not any(m.startswith(p) for p in ("gemini-3", "gemini-3.5", "gemini-3-flash-preview")):
-                errors.append(f"Model {m} is below the required Gemini 3.5+ tier")
+            if not is_gemini_35_or_newer(m):
+                errors.append(f"Model '{m}' is rejected: below required Gemini 3.5+ generation")
 
     # 6. Persistence Backend & Firestore Gates
     backend = evidence.get("selected_persistence_backend")
@@ -127,6 +135,7 @@ def verify_proof() -> bool:
     print(f"Trace ID            : {evidence.get('trace_id')}")
     print(f"Final Status        : {evidence.get('final_mission_status')}")
     print(f"Predicates Passed   : {evidence.get('actual_predicate_results')}")
+    print(f"Effective Model IDs : {evidence.get('effective_model_ids')}")
     print(f"Gemini Bids Count   : {evidence.get('gemini_bids_count')}")
     print("----------------------------------------")
 

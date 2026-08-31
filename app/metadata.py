@@ -6,8 +6,8 @@ DETECTOR_NAME = "Back-Runner Signal Bridge"
 TRACK = "Taskmaster"
 VERSION = "1.0.0"
 
-PRIMARY_MODEL = "gemini-3.5-flash"
-FALLBACK_MODEL = "gemini-3-flash-preview"
+PRIMARY_MODEL = "gemini-3.6-flash"
+FALLBACK_MODEL = ""  # Disabled by default unless explicitly configured with a verified Gemini 3.5+ model
 FRAMEWORK = "Google GenAI SDK"
 CLOUD_SERVICE = "Google Cloud Firestore"
 

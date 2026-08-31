@@ -75,6 +75,7 @@ class Bid(BaseModel):
     risk: float = 0.1
     rationale: str = ""
     source: str = "deterministic_test"  # "gemini", "deterministic_test", "fallback_after_error"
+    model_id: str = ""
     world_version: int = 1
     status: BidStatus = BidStatus.SUBMITTED
 

@@ -5,8 +5,8 @@
   "execution_mode": "real_gemini",
   "selected_persistence_backend": "firestore",
   "mission_id": "mission_seeded_001",
-  "trace_id": "trc_85ce47e5",
-  "correlation_id": "corr_fbb6b004",
+  "trace_id": "trc_74b058c0",
+  "correlation_id": "corr_cb14d8c0",
   "final_mission_status": "GREEN",
   "final_world_version": 9,
   "first_coalition": [
@@ -28,13 +28,10 @@
   "deterministic_bids_count": 1,
   "fallback_bids_count": 0,
   "effective_model_ids": [
-    "gemini-3.5-flash",
-    "gemini-3-flash-preview",
-    "gemini-3-flash-preview",
-    "gemini-3-flash-preview"
+    "gemini-3.6-flash"
   ],
-  "firestore_proof_document_path": "reflex_node_proof_runs/trc_85ce47e5",
+  "firestore_proof_document_path": "reflex_node_proof_runs/trc_74b058c0",
   "firestore_write_read_confirmed": true,
   "process_exit_code": 1,
-  "timestamp": 1788115444.137209
+  "timestamp": 1788149259.3244426
 }
