@@ -13,14 +13,18 @@ authors = [
 ]
 license = { text = "MIT" }
 dependencies = [
-    "fastapi>=0.110.0",
-    "uvicorn>=0.28.0",
-    "pydantic>=2.6.0",
-    "ortools>=9.9.3963",
-    "google-genai>=0.1.0",
-    "google-cloud-firestore>=2.15.0",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.30.6",
+    "pydantic>=2.10.0",
+    "ortools>=9.15.0",
+    "google-genai>=2.3.0",
+    "google-cloud-firestore>=2.27.0",
+    "pytest>=8.4.2",
+    "pytest-asyncio>=1.4.0",
+    "httpx>=0.28.1",
+    "python-dotenv>=1.2.0",
+    "Pillow>=10.4.0",
     "pyyaml>=6.0.1",
-    "python-dotenv>=1.0.1",
 ]
 
 [project.scripts]

@@ -31,7 +31,7 @@ async def test_ui_index_endpoint():
         assert "REFLEX NODE" in resp.text
         assert "FALLBACK ASSEMBLY" in resp.text
         assert "BACK-RUNNER SIGNAL BRIDGE" in resp.text
-        assert "START RELEASE REHEARSAL" in resp.text
+        assert "LAUNCH REGISTERED RELEASE" in resp.text
 
 
 @pytest.mark.asyncio

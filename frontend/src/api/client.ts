@@ -59,25 +59,22 @@ class ApiClient {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     });
-    if (!res.ok) throw new Error(`Run edge profile failed: HTTP ${res.status}`);
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+      throw new Error(errJson.detail || `Run edge profile failed: HTTP ${res.status}`);
+    }
     return res.json();
   }
 
-  async startReleaseRehearsal(): Promise<any> {
-    const res = await fetch(`${this.baseUrl}/api/demo/start-release-rehearsal`, {
+  async rearmReferenceRun(): Promise<any> {
+    const res = await fetch(`${this.baseUrl}/api/edge/reference/rearm`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
     });
-    if (!res.ok) throw new Error(`Start rehearsal failed: HTTP ${res.status}`);
-    return res.json();
-  }
-
-  async resetAndArm(): Promise<any> {
-    const res = await fetch(`${this.baseUrl}/api/demo/reset-and-arm`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-    });
-    if (!res.ok) throw new Error(`Reset and arm failed: HTTP ${res.status}`);
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+      throw new Error(errJson.detail || `Re-arm failed: HTTP ${res.status}`);
+    }
     return res.json();
   }
 }

@@ -9,10 +9,9 @@ export const TopBar: React.FC = () => {
     sseState,
     isRunning,
     startEdgeRelease,
-    resetAndArm,
+    rearmReferenceRun,
     isEvidenceDrawerOpen,
     setIsEvidenceDrawerOpen,
-    workload,
   } = useMission();
 
   const isGeminiActive = health?.gemini_configured;
@@ -95,13 +94,13 @@ export const TopBar: React.FC = () => {
         </button>
 
         <button
-          onClick={resetAndArm}
+          onClick={rearmReferenceRun}
           disabled={isRunning}
           className="flex items-center space-x-1.5 px-3 py-1.5 rounded text-xs font-mono bg-reflex-card border border-reflex-border hover:border-reflex-borderHover text-reflex-muted hover:text-reflex-text transition-all disabled:opacity-50"
-          title="Reset Mission and Re-Arm"
+          title="Re-arm reference workload for a clean run"
         >
           <RotateCcw className="w-3.5 h-3.5" />
-          <span>RESET</span>
+          <span>RE-ARM REFERENCE RUN</span>
         </button>
 
         <button
@@ -110,7 +109,7 @@ export const TopBar: React.FC = () => {
           className="flex items-center space-x-2 px-4 py-1.5 rounded text-xs font-mono font-semibold bg-reflex-accent hover:bg-blue-600 text-white shadow-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Play className="w-3.5 h-3.5 fill-current" />
-          <span>{isRunning ? 'AGENT ACTING...' : 'RUN EDGE RELEASE'}</span>
+          <span>{isRunning ? 'AGENT ACTING...' : 'LAUNCH REGISTERED RELEASE'}</span>
         </button>
       </div>
     </header>

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import {
   Mission,
   AgentCard,
@@ -39,8 +39,7 @@ interface MissionContextType {
   osAlertNotice: OSAlertNotice | null;
   sseState: SSEConnectionState;
   startEdgeRelease: () => Promise<void>;
-  startRehearsalDemo: () => Promise<void>;
-  resetAndArm: () => Promise<void>;
+  rearmReferenceRun: () => Promise<void>;
   refreshSnapshot: () => Promise<void>;
 }
 
@@ -114,7 +113,7 @@ export const MissionProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [isEvidenceDrawerOpen, setIsEvidenceDrawerOpen] = useState<boolean>(false);
   const [osAlertNotice, setOsAlertNotice] = useState<OSAlertNotice | null>(null);
 
-  // Apply single backend event onto local state
+  // Maintain stable ref for event dispatching without re-subscribing SSE
   const handleEvent = useCallback((event: BackendEvent) => {
     setEvents((prev) => {
       if (prev.some((e) => e.id === event.id)) return prev;
@@ -183,7 +182,7 @@ export const MissionProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
         break;
 
-      case 'BID_SUBMITTED':
+      case 'BID_SUBMITTED': {
         const subAgentId = payload.agent_id as AgentId;
         if (subAgentId) {
           setAgents((prev) => ({
@@ -206,8 +205,9 @@ export const MissionProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }));
         }
         break;
+      }
 
-      case 'BID_DECLINED':
+      case 'BID_DECLINED': {
         const decAgentId = payload.agent_id as AgentId;
         if (decAgentId) {
           setAgents((prev) => ({
@@ -230,9 +230,10 @@ export const MissionProvider: React.FC<{ children: React.ReactNode }> = ({ child
           }));
         }
         break;
+      }
 
       case 'AWARD_PROPOSED':
-      case 'AWARD_TRANSITION_COMMITTED':
+      case 'AWARD_TRANSITION_COMMITTED': {
         const awardObj: Award = {
           id: payload.award_id || `award_${Date.now()}`,
           award_id: payload.award_id || '',
@@ -257,13 +258,14 @@ export const MissionProvider: React.FC<{ children: React.ReactNode }> = ({ child
           return next;
         });
 
-        // Award 1 vs Award 2 distinction
+        // Award 1 vs Award 2 distinction based on agent identity
         if ((payload.selected_agents || []).includes('repair')) {
           setAward1(awardObj);
         } else if ((payload.selected_agents || []).includes('scope')) {
           setAward2(awardObj);
         }
         break;
+      }
 
       case 'MISSION_TRANSITION_EXECUTING':
         setAutonomyStep('EXECUTING');
@@ -304,62 +306,91 @@ export const MissionProvider: React.FC<{ children: React.ReactNode }> = ({ child
       case 'MISSION_TRANSITION_GREEN':
         setAutonomyStep('GREEN');
         setMission((m) => (m ? { ...m, status: 'GREEN', world_version: payload.new_world_version || 9 } : null));
-        setWorkload((w) => ({
-          ...w,
-          httpStatus: 200,
-          healthReason: 'HEALTHY',
-          currentRevision: 'rev_v0.9.9',
-          isRecovered: true,
-        }));
         setOsAlertNotice({
           state: 'recovered',
-          subtitle: 'Release recovered (HTTP 503 -> 200, rev_v0.9.9)',
+          subtitle: 'Release recovered (rev_v0.9.9)',
           timestamp: Date.now(),
         });
-        setIsRunning(false);
         break;
 
-      case 'DETECTION_RESOLVED':
-        setAutonomyStep('GREEN');
+      case 'RECOVERY_RECEIPT_SEALED': {
+        // Physical receipt sealed with verified evidence
+        const sealedReceipt: RecoveryReceipt = {
+          receipt_id: payload.receipt_id || `receipt_${Date.now()}`,
+          mission_id: payload.mission_id || event.mission_id,
+          job_id: payload.job_id || 'reflex-reference-service',
+          profile_id: payload.profile_id || 'local-release',
+          assigned_port: payload.assigned_port || 0,
+          initial_pid: payload.initial_pid || 0,
+          final_pid: payload.final_pid || 0,
+          initial_health_status: payload.initial_health_status || 503,
+          final_health_status: payload.final_health_status || 200,
+          initial_revision: payload.initial_revision || 'rev_v1.0.0',
+          final_revision: payload.final_revision || 'rev_v0.9.9',
+          manifest_before_hash: payload.manifest_before_hash || '',
+          manifest_after_hash: payload.manifest_after_hash || '',
+          actions_executed: payload.actions_executed || ['restore_allowlisted_manifest', 'restart_owned_process', 'run_health_check'],
+          smoke_check_passed: payload.smoke_check_passed ?? true,
+          timestamp: payload.timestamp || Date.now() / 1000,
+        };
+        setReceipt(sealedReceipt);
         setWorkload((w) => ({
           ...w,
-          httpStatus: payload.final_health_status || 200,
-          manifestAfterHash: payload.manifest_after_hash || w.manifestAfterHash,
-          currentPid: payload.final_pid || w.currentPid,
+          httpStatus: sealedReceipt.final_health_status,
+          healthReason: 'HEALTHY',
+          currentRevision: sealedReceipt.final_revision,
+          initialPid: sealedReceipt.initial_pid || w.initialPid,
+          currentPid: sealedReceipt.final_pid || w.currentPid,
+          manifestBeforeHash: sealedReceipt.manifest_before_hash || w.manifestBeforeHash,
+          manifestAfterHash: sealedReceipt.manifest_after_hash || w.manifestAfterHash,
+          isRecovered: sealedReceipt.smoke_check_passed && sealedReceipt.final_health_status === 200,
+        }));
+        break;
+      }
+
+      case 'DETECTION_RESOLVED': {
+        setAutonomyStep('GREEN');
+        const rPayload = payload.receipt || {};
+        setWorkload((w) => ({
+          ...w,
+          httpStatus: payload.final_health_status || rPayload.final_health_status || 200,
+          manifestAfterHash: payload.manifest_after_hash || rPayload.manifest_after_hash || w.manifestAfterHash,
+          currentPid: rPayload.final_pid || w.currentPid,
           isRecovered: true,
         }));
-        if (payload.receipt_id) {
+        if (payload.receipt_id && !receipt) {
           setReceipt({
             receipt_id: payload.receipt_id,
             mission_id: event.mission_id,
-            job_id: 'reflex-reference-service',
-            profile_id: 'local-release',
-            assigned_port: workload.port,
-            initial_pid: workload.initialPid,
-            final_pid: payload.final_pid || workload.currentPid,
-            initial_health_status: 503,
-            final_health_status: payload.final_health_status || 200,
-            initial_revision: 'rev_v1.0.0',
-            final_revision: 'rev_v0.9.9',
-            manifest_before_hash: workload.manifestBeforeHash || '4cb1f08cc7b5d19a4e3215286bcdd45037d048fa56294711681ad2b32360ebc2',
-            manifest_after_hash: payload.manifest_after_hash || '489aedc644cc4e8f8f75a8493a12ac410984962a68b1812a30a6750759cdf7a0',
-            actions_executed: ['restore_allowlisted_manifest', 'restart_owned_process', 'run_health_check'],
-            smoke_check_passed: true,
-            timestamp: Date.now() / 1000,
+            job_id: rPayload.job_id || 'reflex-reference-service',
+            profile_id: rPayload.profile_id || 'local-release',
+            assigned_port: rPayload.assigned_port || 0,
+            initial_pid: rPayload.initial_pid || 0,
+            final_pid: rPayload.final_pid || 0,
+            initial_health_status: rPayload.initial_health_status || 503,
+            final_health_status: payload.final_health_status || rPayload.final_health_status || 200,
+            initial_revision: rPayload.initial_revision || 'rev_v1.0.0',
+            final_revision: rPayload.final_revision || 'rev_v0.9.9',
+            manifest_before_hash: rPayload.manifest_before_hash || '',
+            manifest_after_hash: payload.manifest_after_hash || rPayload.manifest_after_hash || '',
+            actions_executed: rPayload.actions_executed || ['restore_allowlisted_manifest', 'restart_owned_process', 'run_health_check'],
+            smoke_check_passed: rPayload.smoke_check_passed ?? true,
+            timestamp: rPayload.timestamp || Date.now() / 1000,
           });
         }
         setIsRunning(false);
         break;
+      }
 
       default:
         break;
     }
-  }, [workload.port, workload.initialPid, workload.currentPid, workload.manifestBeforeHash]);
+  }, []);
 
-  // Connect SSE
+  // Connect SSE with stable handleEvent
   const { connectionState } = useSSE(handleEvent);
 
-  // Bootstrap data on mount
+  // Bootstrap snapshot
   const refreshSnapshot = useCallback(async () => {
     try {
       const [healthData, currentMissionData, eventsData, profilesData] = await Promise.all([
@@ -372,14 +403,9 @@ export const MissionProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (healthData) setHealth(healthData);
       if (currentMissionData && currentMissionData.mission) {
         setMission(currentMissionData.mission);
-        if (currentMissionData.mission.status === 'GREEN') {
-          setAutonomyStep('GREEN');
-          setWorkload((w) => ({ ...w, httpStatus: 200, isRecovered: true, currentRevision: 'rev_v0.9.9' }));
-        }
       }
       if (eventsData && eventsData.length > 0) {
         setEvents(eventsData);
-        // Process recent events to reconstruct live state
         eventsData.forEach((ev) => handleEvent(ev));
       }
       if (profilesData && profilesData.length > 0) {
@@ -402,35 +428,34 @@ export const MissionProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setAward2(null);
     setCurrentAward(null);
     setReceipt(null);
+    setWorkload((w) => ({
+      ...w,
+      httpStatus: null,
+      healthReason: 'OBSERVING',
+      isRecovered: false,
+    }));
     try {
       await api.runEdgeProfile(selectedProfileId);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to run edge release:', err);
       setIsRunning(false);
     }
   };
 
-  const startRehearsalDemo = async () => {
-    setIsRunning(true);
+  const rearmReferenceRun = async () => {
+    setIsRunning(false);
     setAutonomyStep('OBSERVING');
     setAgents(INITIAL_AGENTS);
+    setAward1(null);
+    setAward2(null);
+    setCurrentAward(null);
+    setReceipt(null);
+    setWorkload(INITIAL_WORKLOAD);
     try {
-      await api.startReleaseRehearsal();
-    } catch (err) {
-      console.error('Failed to start rehearsal demo:', err);
-      setIsRunning(false);
-    }
-  };
-
-  const resetAndArm = async () => {
-    setIsRunning(true);
-    setAutonomyStep('OBSERVING');
-    setAgents(INITIAL_AGENTS);
-    try {
-      await api.resetAndArm();
-    } catch (err) {
-      console.error('Failed to reset and arm:', err);
-      setIsRunning(false);
+      await api.rearmReferenceRun();
+      await refreshSnapshot();
+    } catch (err: any) {
+      console.error('Failed to rearm reference run:', err);
     }
   };
 
@@ -456,8 +481,7 @@ export const MissionProvider: React.FC<{ children: React.ReactNode }> = ({ child
         osAlertNotice,
         sseState: connectionState,
         startEdgeRelease,
-        startRehearsalDemo,
-        resetAndArm,
+        rearmReferenceRun,
         refreshSnapshot,
       }}
     >

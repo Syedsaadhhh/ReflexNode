@@ -1,6 +1,6 @@
 import React from 'react';
 import { useMission } from '../context/MissionContext';
-import { Play, Terminal } from 'lucide-react';
+import { Play, Terminal, ShieldCheck } from 'lucide-react';
 
 export const IdleExperience: React.FC = () => {
   const {
@@ -8,12 +8,8 @@ export const IdleExperience: React.FC = () => {
     selectedProfileId,
     setSelectedProfileId,
     startEdgeRelease,
-    startRehearsalDemo,
     isRunning,
-    health,
   } = useMission();
-
-  const selectedProfile = registeredProfiles.find((p) => p.id === selectedProfileId);
 
   return (
     <div className="border border-reflex-border bg-reflex-surface/90 rounded-lg p-6 font-mono text-xs shadow-sm">
@@ -28,7 +24,7 @@ export const IdleExperience: React.FC = () => {
             Autonomous recovery for releases that fail after you leave.
           </h2>
           <p className="text-reflex-muted text-xs md:text-sm leading-relaxed">
-            Reflex Node observes registered release processes in the background. When a release fails in production or staging, capability agents bid, Google OR-Tools assembles the smallest recovery crew, and the system atomically de-scopes and restores service health with zero human intervention.
+            Reflex Node observes registered release processes in the background. When a release degrades, capability agents bid, Google OR-Tools assembles the smallest recovery crew, and the system atomically de-scopes and restores service health with zero human intervention.
           </p>
         </div>
 
@@ -82,24 +78,23 @@ export const IdleExperience: React.FC = () => {
           </div>
         </div>
 
-        {/* Action Button Strip */}
-        <div className="flex flex-col sm:flex-row items-center space-y-2 sm:space-y-0 sm:space-x-3 pt-2">
-          <button
-            onClick={startEdgeRelease}
-            disabled={isRunning}
-            className="w-full sm:w-auto px-6 py-2.5 rounded font-bold text-xs bg-reflex-accent hover:bg-blue-600 text-white shadow-md transition-all flex items-center justify-center space-x-2 disabled:opacity-50"
-          >
-            <Play className="w-4 h-4 fill-current" />
-            <span>RUN EDGE RELEASE (CANONICAL VERTICAL)</span>
-          </button>
+        {/* Action Button & Workload Disclosure */}
+        <div className="space-y-3 pt-2">
+          <div className="flex items-center space-x-2 text-[11px] text-reflex-muted">
+            <ShieldCheck className="w-4 h-4 text-reflex-accent shrink-0" />
+            <span>Controlled reference workload — real process, file, HTTP and persistence actions.</span>
+          </div>
 
-          <button
-            onClick={startRehearsalDemo}
-            disabled={isRunning}
-            className="w-full sm:w-auto px-4 py-2.5 rounded text-xs bg-reflex-card border border-reflex-border hover:border-reflex-borderHover text-reflex-muted hover:text-reflex-text transition-all flex items-center justify-center space-x-1.5 disabled:opacity-50"
-          >
-            <span>RUN REHEARSAL PROFILE</span>
-          </button>
+          <div className="flex flex-col sm:flex-row items-center space-y-2 sm:space-y-0 sm:space-x-3">
+            <button
+              onClick={startEdgeRelease}
+              disabled={isRunning}
+              className="w-full sm:w-auto px-6 py-2.5 rounded font-bold text-xs bg-reflex-accent hover:bg-blue-600 text-white shadow-md transition-all flex items-center justify-center space-x-2 disabled:opacity-50"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              <span>LAUNCH REGISTERED RELEASE</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

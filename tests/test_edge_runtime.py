@@ -316,3 +316,115 @@ def test_edge_proof_verification_rejects_contradictions():
     ok, errs = verify_edge_proof_evidence(bad_det)
     assert ok is False
     assert any("deterministic execution mode cannot claim live Gemini bids" in e for e in errs)
+
+
+# =========================================================================
+# 8. Health URL Strict Loopback Validation
+# =========================================================================
+
+def test_health_url_strict_loopback_validation():
+    from app.edge.health import validate_health_url
+
+    # Valid loopback URLs
+    assert validate_health_url("http://127.0.0.1:8090/health") == "http://127.0.0.1:8090/health"
+    assert validate_health_url("http://localhost:8090/health") == "http://localhost:8090/health"
+    assert validate_health_url("http://[::1]:8090/health") == "http://[::1]:8090/health"
+
+    # Non-http scheme rejected
+    with pytest.raises(ValueError) as exc:
+        validate_health_url("https://127.0.0.1:8090/health")
+    assert "scheme" in str(exc.value)
+
+    # Remote/spoofed hostnames rejected
+    with pytest.raises(ValueError) as exc:
+        validate_health_url("http://localhost.evil.example/health")
+    assert "hostname" in str(exc.value)
+
+    with pytest.raises(ValueError) as exc:
+        validate_health_url("http://evil.com/health")
+    assert "hostname" in str(exc.value)
+
+
+# =========================================================================
+# 9. Consecutive Reference Run Repeatability & Manifest Preservation
+# =========================================================================
+
+@pytest.mark.asyncio
+async def test_two_consecutive_canonical_reference_runs_repeatable():
+    from app.adapters.sqlite_store import SQLiteStore
+    from app.adapters.local_events import LocalEventTransport
+    from app.adapters.ops_sandbox import OpsSandbox
+    from app.adapters.github_issues import GitHubIssueAdapter
+    from app.agents.factory import AgentFactory
+    from app.execution.orchestrator import MissionOrchestrator
+    from app.detection.backrunner import BackRunnerBridge
+    from app.edge.notifications import NotificationAdapter
+    from app.config import BASE_DIR
+
+    source_manifest_path = BASE_DIR / "examples" / "release_target" / "release_manifest.json"
+    manifest_bytes_before = source_manifest_path.read_bytes()
+
+    store = SQLiteStore(":memory:")
+    transport = LocalEventTransport()
+    factory = AgentFactory()
+    sandbox = OpsSandbox()
+    github_adapter = GitHubIssueAdapter()
+    notif = NotificationAdapter()
+
+    orchestrator = MissionOrchestrator(
+        store=store,
+        transport=transport,
+        agent_factory=factory,
+        sandbox=sandbox,
+        github_adapter=github_adapter,
+        use_gemini=False,
+    )
+    bridge = BackRunnerBridge(
+        orchestrator=orchestrator,
+        autonomy_level=3,
+        cooldown_seconds=0.0,
+        notification_adapter=notif,
+    )
+
+    # First Canonical Run
+    m1 = "mission_repeat_001"
+    orchestrator.seed_initial_mission(m1)
+    res1 = await bridge.run_edge_release(profile_id="local-release", mission_id=m1, pace_delay=0.0)
+    assert res1.get("status") == "RECOVERED_GREEN", f"First run failed: {res1}"
+    r1 = res1.get("receipt", {})
+    assert r1.get("initial_health_status") == 503
+    assert r1.get("final_health_status") == 200
+    assert r1.get("initial_pid") != r1.get("final_pid")
+
+    # Second Canonical Run (must also recover cleanly from 503 -> 200!)
+    m2 = "mission_repeat_002"
+    orchestrator.seed_initial_mission(m2)
+    res2 = await bridge.run_edge_release(profile_id="local-release", mission_id=m2, pace_delay=0.0)
+    assert res2.get("status") == "RECOVERED_GREEN", f"Second run failed: {res2}"
+    r2 = res2.get("receipt", {})
+    assert r2.get("initial_health_status") == 503
+    assert r2.get("final_health_status") == 200
+    assert r2.get("initial_pid") != r2.get("final_pid")
+
+    # Source manifest in examples/release_target must remain completely unchanged
+    manifest_bytes_after = source_manifest_path.read_bytes()
+    assert manifest_bytes_before == manifest_bytes_after, "Committed source manifest was mutated!"
+
+
+# =========================================================================
+# 10. Re-Arm Endpoint & Loopback Verification
+# =========================================================================
+
+@pytest.mark.asyncio
+async def test_rearm_reference_run_endpoint():
+    from httpx import AsyncClient, ASGITransport
+    from app.main import app
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post("/api/edge/reference/rearm")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data.get("status") == "ARMED"
+        assert "Controlled reference workload armed" in data.get("message")
+

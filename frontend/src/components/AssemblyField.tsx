@@ -38,10 +38,10 @@ export const AssemblyField: React.FC = () => {
 
         {/* Live Coalition Award Status Banner */}
         <div className="font-mono text-xs">
-          {isAward2Active ? (
+          {isAward2Active && award2 ? (
             <div className="flex items-center space-x-2 px-3 py-1 rounded bg-reflex-greenBg border border-reflex-green text-reflex-green font-semibold">
               <CheckCircle className="w-3.5 h-3.5" />
-              <span>AWARD 2 COMMITTED: [INVESTIGATOR, RELEASE, SCOPE]</span>
+              <span>AWARD 2 COMMITTED: [{award2.selected_agent_ids.join(', ').toUpperCase()}]</span>
             </div>
           ) : isReauctioning ? (
             <div className="flex items-center space-x-2 px-3 py-1 rounded bg-reflex-redBg border border-reflex-red text-reflex-red font-semibold animate-pulse">
@@ -51,7 +51,7 @@ export const AssemblyField: React.FC = () => {
           ) : award1 ? (
             <div className="flex items-center space-x-2 px-3 py-1 rounded bg-blue-500/20 border border-reflex-accent text-reflex-accent font-semibold">
               <Users className="w-3.5 h-3.5" />
-              <span>AWARD 1 COMMITTED: [INVESTIGATOR, REPAIR, RELEASE]</span>
+              <span>AWARD 1 COMMITTED: [{award1.selected_agent_ids.join(', ').toUpperCase()}]</span>
             </div>
           ) : (
             <div className="flex items-center space-x-2 px-3 py-1 rounded bg-reflex-card border border-reflex-border text-reflex-muted">

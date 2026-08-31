@@ -1,6 +1,7 @@
 """Notification adapter with Windows toast support, console fallback, and in-memory tracking."""
 import sys
 import time
+import base64
 import subprocess
 from typing import List, Dict, Any, Optional
 from app.edge.models import NotificationPayload
@@ -35,12 +36,16 @@ class NotificationAdapter:
                 # Return existing without spamming
                 return self.sent_notifications[-1]
 
+        notif_details = dict(details or {})
+        notif_details["console_recorded"] = True
+        notif_details["delivery_status"] = "console_recorded"
+
         payload = NotificationPayload(
             state=state,
             title=title,
             subtitle=subtitle,
             message=message,
-            details=details or {},
+            details=notif_details,
             action_url=action_url,
             timestamp=now,
         )
@@ -57,35 +62,46 @@ class NotificationAdapter:
 
         # Windows toast dispatch if on Windows
         if sys.platform == "win32":
-            self._try_windows_toast(payload)
+            dispatch_ok = self._try_windows_toast(payload)
+            if dispatch_ok:
+                payload.details["windows_dispatch_started"] = True
+                payload.details["delivery_disclaimer"] = "Windows toast process launched; visible toast not independently acknowledged"
 
         return payload
 
-    def _try_windows_toast(self, payload: NotificationPayload):
-        """Attempts native Windows toast via lightweight PowerShell BurntToast or Windows API."""
+    def _try_windows_toast(self, payload: NotificationPayload) -> bool:
+        """Attempts native Windows toast via safely encoded PowerShell script."""
         try:
-            # Format clean single-line strings for PowerShell
-            clean_title = payload.title.replace('"', '`"')
-            clean_sub = payload.subtitle.replace('"', '`"')
-            clean_body = payload.message.replace('\n', ' `n ').replace('"', '`"')
+            # Escape strings safely
+            header_text = f"{payload.title} - {payload.subtitle}"
+            body_text = payload.message.replace("\n", " - ")
 
+            # Build PowerShell script using Windows 10/11 Toast API
             ps_script = f"""
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
-$template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText04)
+$template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
 $textNodes = $template.GetElementsByTagName("text")
-$textNodes.Item(0).AppendChild($template.CreateTextNode("{clean_title} - {clean_sub}")) > $null
-$textNodes.Item(1).AppendChild($template.CreateTextNode("{clean_body}")) > $null
+$textNodes.Item(0).AppendChild($template.CreateTextNode(@'
+{header_text}
+'@)) > $null
+$textNodes.Item(1).AppendChild($template.CreateTextNode(@'
+{body_text}
+'@)) > $null
 $toast = [Windows.UI.Notifications.ToastNotification]::new($template)
 [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("ReflexNode").Show($toast)
 """
+            # Encode script as UTF-16LE base64 for PowerShell -EncodedCommand (prevents string interpolation/injection)
+            encoded_cmd = base64.b64encode(ps_script.encode("utf-16le")).decode("ascii")
+
             subprocess.Popen(
-                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded_cmd],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+            return True
         except Exception:
-            pass  # Fallback to console is already active
+            return False  # Console logging fallback is active
 
 
 def notify_release_detected(

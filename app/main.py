@@ -200,6 +200,20 @@ async def get_edge_status():
     }
 
 
+def verify_loopback_or_authorized(request: Request):
+    """Restricts mutating operations to loopback clients unless an explicit control token is provided."""
+    client_host = request.client.host if request.client else ""
+    if client_host in ("127.0.0.1", "::1", "localhost", "testclient") or not client_host:
+        return
+    expected_token = os.environ.get("REFLEX_CONTROL_TOKEN")
+    auth_header = request.headers.get("X-Control-Token")
+    if not expected_token or auth_header != expected_token:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: mutating endpoints require loopback access or a valid X-Control-Token header.",
+        )
+
+
 @app.get("/api/edge/profiles")
 async def get_edge_profiles():
     """Lists registered job profiles."""
@@ -207,22 +221,27 @@ async def get_edge_profiles():
 
 
 @app.post("/api/edge/profiles/{profile_id}/run")
-async def run_edge_profile(profile_id: str):
+async def run_edge_profile(profile_id: str, request: Request):
     """Executes the prevalidated job profile release workflow."""
+    verify_loopback_or_authorized(request)
     global _edge_task
+
     profile = edge_registry.get_profile(profile_id)
     if not profile:
         raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found.")
     if not profile.enabled:
         raise HTTPException(status_code=400, detail=f"Profile '{profile_id}' is disabled.")
 
-    mission_id = f"mission_edge_{int(time.time())}"
+    if _edge_task and not _edge_task.done():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A release recovery mission is already running.",
+        )
+
+    mission_id = f"mission_edge_{int(time.time()*1000)}"
     orchestrator.seed_initial_mission(mission_id)
     backrunner.deduplicator.clear()
     backrunner.resume()
-
-    if _edge_task and not _edge_task.done():
-        _edge_task.cancel()
 
     _edge_task = asyncio.create_task(
         backrunner.run_edge_release(
@@ -240,15 +259,42 @@ async def run_edge_profile(profile_id: str):
     }
 
 
+@app.post("/api/edge/reference/rearm")
+async def rearm_reference_run(request: Request):
+    """Re-arms the controlled reference run by seeding a clean mission and resetting state."""
+    verify_loopback_or_authorized(request)
+    global _edge_task
+    if _edge_task and not _edge_task.done():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot re-arm while a release recovery mission is running.",
+        )
+    mission_id = f"mission_edge_{int(time.time()*1000)}"
+    mission = orchestrator.seed_initial_mission(mission_id)
+    backrunner.deduplicator.clear()
+    backrunner.resume()
+    return {
+        "status": "ARMED",
+        "mission_id": mission_id,
+        "mission": mission.model_dump(),
+        "product": PRODUCT_NAME,
+        "engine": ENGINE_NAME,
+        "detector": DETECTOR_NAME,
+        "message": "Controlled reference workload armed. Ready for launch.",
+    }
+
+
 @app.post("/api/edge/profiles/{profile_id}/pause")
-async def pause_edge_profile(profile_id: str):
+async def pause_edge_profile(profile_id: str, request: Request):
+    verify_loopback_or_authorized(request)
     if edge_registry.disable_profile(profile_id):
         return {"status": "PAUSED", "profile_id": profile_id}
     raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found.")
 
 
 @app.post("/api/edge/profiles/{profile_id}/resume")
-async def resume_edge_profile(profile_id: str):
+async def resume_edge_profile(profile_id: str, request: Request):
+    verify_loopback_or_authorized(request)
     if edge_registry.enable_profile(profile_id):
         return {"status": "ENABLED", "profile_id": profile_id}
     raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found.")

@@ -50,6 +50,8 @@ async def main():
     parser.add_argument("--backend", choices=["sqlite", "firestore", "memory"], default=None, help="Persistence backend")
     parser.add_argument("--mission-id", type=str, default=None, help="Mission ID")
     parser.add_argument("--step-delay", type=float, default=0.2, help="Delay between steps")
+    parser.add_argument("--proof-file", type=str, default=None, help="Explicit path for output JSON proof artifact")
+    parser.add_argument("--proof-md", type=str, default=None, help="Explicit path for output Markdown proof document")
     args = parser.parse_args()
 
     mission_id = args.mission_id or f"mission_edge_{int(time.time()*1000)}"
@@ -265,12 +267,24 @@ async def main():
     }
 
     # Save JSON proof artifact
-    json_proof_path = BASE_DIR / "edge_proof_evidence.json"
+    if args.proof_file:
+        json_proof_path = Path(args.proof_file)
+    elif args.deterministic or not use_gemini:
+        json_proof_path = BASE_DIR / "edge_proof_deterministic.json"
+    else:
+        json_proof_path = BASE_DIR / "edge_proof_evidence.json"
+
     with open(json_proof_path, "w", encoding="utf-8") as f:
         json.dump(evidence_dict, f, indent=2)
 
     # Save Markdown proof document
-    md_proof_path = BASE_DIR / "EDGE_DEMO_PROOF.md"
+    if args.proof_md:
+        md_proof_path = Path(args.proof_md)
+    elif args.deterministic or not use_gemini:
+        md_proof_path = BASE_DIR / "EDGE_DEMO_PROOF_DETERMINISTIC.md"
+    else:
+        md_proof_path = BASE_DIR / "EDGE_DEMO_PROOF.md"
+
     proof_content = f"""# EDGE DEMO PROOF — Reflex Node
 
 ## Structured Evidence
@@ -311,6 +325,7 @@ async def main():
     with open(md_proof_path, "w", encoding="utf-8") as f:
         f.write(proof_content)
 
+    print(f"Proof written to: {json_proof_path.name} and {md_proof_path.name}")
     is_success = bool(final_mission and final_mission.status.value == "GREEN" and receipt.get("final_health_status") == 200)
     return 0 if is_success else 1
 

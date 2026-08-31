@@ -2,6 +2,7 @@
 import sys
 import json
 import re
+import argparse
 from pathlib import Path
 
 # Add project root to sys.path
@@ -9,8 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.agents.model_validator import is_gemini_35_or_newer
 
-PROOF_JSON_FILE = Path(__file__).resolve().parent.parent / "edge_proof_evidence.json"
-PROOF_MD_FILE = Path(__file__).resolve().parent.parent / "EDGE_DEMO_PROOF.md"
+DEFAULT_PROOF_JSON = Path(__file__).resolve().parent.parent / "edge_proof_evidence.json"
+DEFAULT_PROOF_MD = Path(__file__).resolve().parent.parent / "EDGE_DEMO_PROOF.md"
 
 
 def verify_edge_proof_evidence(evidence: dict) -> tuple[bool, list[str]]:
@@ -65,9 +66,9 @@ def verify_edge_proof_evidence(evidence: dict) -> tuple[bool, list[str]]:
 
     hash_before = evidence.get("manifest_before_hash", "")
     hash_after = evidence.get("manifest_after_hash", "")
-    if not hash_before or hash_before == "none":
+    if not hash_before or hash_before in ("none", "none_placeholder", "fake_hash"):
         errors.append(f"Invalid manifest before hash: {hash_before}")
-    if not hash_after or hash_after == "none":
+    if not hash_after or hash_after in ("none", "none_placeholder", "fake_hash"):
         errors.append(f"Invalid manifest after hash: {hash_after}")
     if hash_before == hash_after:
         errors.append("Manifest hash before and after must differ after de-scoping")
@@ -127,36 +128,40 @@ def verify_edge_proof_evidence(evidence: dict) -> tuple[bool, list[str]]:
     return (len(errors) == 0, errors)
 
 
-def verify_edge_proof() -> bool:
+def verify_edge_proof(proof_path: Path = None) -> bool:
     print("========================================")
     print("  REFLEX NODE — EDGE PROOF VERIFICATION")
     print("========================================")
 
     evidence = None
-    if PROOF_JSON_FILE.exists():
+    target_json = proof_path or DEFAULT_PROOF_JSON
+    target_md = DEFAULT_PROOF_MD
+
+    if target_json.exists():
         try:
-            with open(PROOF_JSON_FILE, "r", encoding="utf-8") as f:
+            with open(target_json, "r", encoding="utf-8") as f:
                 evidence = json.load(f)
         except Exception as e:
-            print(f"[FAIL] Could not parse edge_proof_evidence.json: {e}")
+            print(f"[FAIL] Could not parse {target_json.name}: {e}")
             return False
 
-    if not evidence and PROOF_MD_FILE.exists():
+    if not evidence and target_md.exists():
         try:
-            content = PROOF_MD_FILE.read_text(encoding="utf-8")
+            content = target_md.read_text(encoding="utf-8")
             match = re.search(r"```json\s*(\{.*?\})\s*```", content, re.DOTALL)
             if match:
                 evidence = json.loads(match.group(1))
         except Exception as e:
-            print(f"[FAIL] Could not extract json block from EDGE_DEMO_PROOF.md: {e}")
+            print(f"[FAIL] Could not extract json block from {target_md.name}: {e}")
             return False
 
     if not evidence:
-        print("[FAIL] Neither edge_proof_evidence.json nor EDGE_DEMO_PROOF.md contains valid structured evidence.")
+        print(f"[FAIL] Target proof file {target_json.name} does not exist or contains invalid evidence.")
         return False
 
     success, errors = verify_edge_proof_evidence(evidence)
 
+    print(f"Target Proof File   : {target_json.name}")
     print(f"Product             : {evidence.get('product')}")
     print(f"Recovery Engine     : {evidence.get('engine')}")
     print(f"Signal Detector     : {evidence.get('detector')}")
@@ -176,15 +181,20 @@ def verify_edge_proof() -> bool:
     print("----------------------------------------")
 
     if success:
-        print("[SUCCESS] EDGE_DEMO_PROOF evidence is valid, truthful, and verified.")
+        print(f"[SUCCESS] {target_json.name} evidence is valid, truthful, and verified.")
         return True
     else:
-        print(f"[FAIL] Edge proof verification failed with {len(errors)} error(s):")
+        print(f"[FAIL] Proof verification failed with {len(errors)} error(s):")
         for err in errors:
             print(f"  - {err}")
         return False
 
 
 if __name__ == "__main__":
-    is_valid = verify_edge_proof()
+    parser = argparse.ArgumentParser(description="Verify Reflex Node Edge Release Proof")
+    parser.add_argument("--proof-file", type=str, default=None, help="Path to proof JSON file")
+    args = parser.parse_args()
+
+    proof_path = Path(args.proof_file) if args.proof_file else None
+    is_valid = verify_edge_proof(proof_path)
     sys.exit(0 if is_valid else 1)
