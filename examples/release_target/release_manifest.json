@@ -1,0 +1,7 @@
+{
+  "revision": "rev_v1.0.0",
+  "optional_features": [
+    "advanced_analytics_v2"
+  ],
+  "expected_health": "healthy"
+}

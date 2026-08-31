@@ -2,11 +2,11 @@
   "product": "Reflex Node",
   "engine": "Fallback Assembly",
   "detector": "Back-Runner Signal Bridge",
-  "execution_mode": "real_gemini",
-  "selected_persistence_backend": "firestore",
+  "execution_mode": "deterministic",
+  "selected_persistence_backend": "sqlite",
   "mission_id": "mission_seeded_001",
-  "trace_id": "trc_74b058c0",
-  "correlation_id": "corr_cb14d8c0",
+  "trace_id": "trc_86873164",
+  "correlation_id": "corr_d65b1e21",
   "final_mission_status": "GREEN",
   "final_world_version": 9,
   "first_coalition": [
@@ -24,14 +24,14 @@
     "critical_api_operational": true
   },
   "completed_actions_count": 5,
-  "gemini_bids_count": 7,
-  "deterministic_bids_count": 1,
+  "gemini_bids_count": 0,
+  "deterministic_bids_count": 8,
   "fallback_bids_count": 0,
   "effective_model_ids": [
-    "gemini-3.6-flash"
+    "deterministic_baseline"
   ],
-  "firestore_proof_document_path": "reflex_node_proof_runs/trc_74b058c0",
-  "firestore_write_read_confirmed": true,
+  "firestore_proof_document_path": "",
+  "firestore_write_read_confirmed": false,
   "process_exit_code": 1,
-  "timestamp": 1788149259.3244426
+  "timestamp": 1788199021.4833236
 }

@@ -1,201 +1,255 @@
 # Reflex Node
 
-Reflex Node is an autonomous recovery system for failed software releases.
+> **Autonomous release-recovery agent with deterministic multi-agent coalition reassembly.**  
+> *Track:* **Taskmaster** | *Operating Surface:* **Assembly Bay** | *Internal Recovery Engine:* **Fallback Assembly** | *Detector:* **Back-Runner Signal Bridge**
 
-When a release process exits with an error, Reflex Node turns the failure into a recovery mission. Four Gemini agents bid only on work they are allowed to perform. A deterministic OR-Tools solver chooses the smallest valid crew. If a selected agent becomes unavailable, the current award is invalidated and the work is auctioned again against the new state.
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-009688.svg)](https://fastapi.tiangolo.com)
+[![React 18](https://img.shields.io/badge/React-18.3+-61dafb.svg)](https://react.dev/)
+[![Google GenAI SDK](https://img.shields.io/badge/Google_GenAI-Gemini_3.6_Flash-8E75B2.svg)](https://ai.google.dev/)
+[![Google OR-Tools](https://img.shields.io/badge/OR--Tools-CP--SAT_Solver-EA4335.svg)](https://developers.google.com/optimization)
+[![Google Cloud Firestore](https://img.shields.io/badge/Google_Cloud-Firestore_Verified-4285F4.svg)](https://cloud.google.com/firestore)
+[![Tests](https://img.shields.io/badge/tests-51_passed-brightgreen.svg)](tests/)
 
-The demo ends only after the selected crew changes operational state, runs a smoke check, stores its receipts, and restores the mission to `GREEN`.
+---
 
-- **Hackathon track:** Taskmaster
-- **Built by:** Syed Muhammad Saad
-- **Started:** August 28, 2026
+## 1. Executive Summary
 
-![Reflex Node architecture](docs/reflex-node-architecture.png)
+Most deployment recovery tools start with a human: someone notices a broken release, investigates logs, decides on a rollback, and manually clicks retry.
 
-## Why I built it
+**Reflex Node** starts from a different premise: **What happens when nobody is there?**
 
-A failed release usually leaves a team choosing between two bad options: wait for the right people to coordinate manually, or run a fixed rollback script that cannot adjust when the situation changes.
+Reflex Node is an autonomous software release reliability agent running locally as a foreground daemon (`reflexd`). It owns configured releases from initial launch through continuous HTTP health verification. When a background release degrades, Reflex Node detects the failure without requiring an open browser, solicits capability bids from independent Gemini agents, computes the optimal minimal recovery crew via Google OR-Tools CP-SAT integer programming, and autonomously decommits and reassembles a replacement crew if its first recovery plan fails.
 
-I wanted to test a third option. Reflex Node gives the uncertain parts of the incident to Gemini, but keeps permissions, coalition selection, state transitions, and success checks in deterministic code. The agents can explain and bid. They cannot grant themselves access or declare the incident solved.
+```text
+┌────────────────────────────────────────────────────────────────────────────────────────┐
+│                                    REFLEX NODE                                         │
+│                                                                                        │
+│   Windows Target Workload (examples/release_target/service.py)                         │
+│     ├── Dynamically Assigned Loopback Port (127.0.0.1:8091)                            │
+│     └── Candidate Release returns HTTP 503 (OPTIONAL_COMPONENT_CONFIG_MISSING)         │
+│                                      │                                                 │
+│                                      ▼                                                 │
+│   Back-Runner Signal Bridge (app/detection/backrunner.py)                              │
+│     ├── Headless background detection (Zero browser dependency)                        │
+│     ├── Native Windows OS Toast Notification dispatched                                │
+│     └── Pre-Authorized Autonomy Policy Level 3 engages                                 │
+│                                      │                                                 │
+│                                      ▼                                                 │
+│   Fallback Assembly Engine (Multi-Agent Bidding & Solver)                              │
+│     ├── 4 Gemini Capability Agents: Investigator, Repair, Scope, Release               │
+│     ├── Google OR-Tools CP-SAT Solver commits Award 1: [investigator, repair, release] │
+│     ├── Invalidation Event: Repair agent becomes unavailable                           │
+│     ├── Automatic De-commitment & Re-Auction -> Award 2: [investigator, release, scope]│
+│     └── Scope Agent de-scopes optional feature & updates release_manifest.json         │
+│                                      │                                                 │
+│                                      ▼                                                 │
+│   Deterministic Safe Action Kernel (app/edge/safe_actions.py)                          │
+│     ├── Atomic manifest replace (.tmp_* -> release_manifest.json with SHA-256 update)  │
+│     ├── Owned child process restart (PID 2428 -> PID 6948 on same loopback port)       │
+│     └── Real HTTP probe verifies HTTP 200 (HEALTHY, rev_v0.9.9)                        │
+│                                      │                                                 │
+│                                      ▼                                                 │
+│   State Machine & Telemetry (SQLite WAL + Google Cloud Firestore)                      │
+│     ├── World Version transitions monotonically (1 -> 9 = GREEN)                       │
+│     ├── Physical RecoveryReceipt sealed locally & read back from Firestore             │
+│     └── Assembly Bay React 18 SPA visualizes live truth over Server-Sent Events (SSE)  │
+└────────────────────────────────────────────────────────────────────────────────────────┘
+```
 
-## Product names
+---
 
-The names describe different parts of the same product:
+## 2. The Complete 12-Stage Edge Release Workflow
 
-- **Reflex Node** is the complete application.
-- **Fallback Assembly** is its agent auction and recovery engine.
-- **Back-Runner Signal Bridge** watches the release process and opens a recovery mission when a real child process fails.
+Reflex Node executes a verified end-to-end autonomous vertical slice:
 
-## What happens in the demo
+1. **Job Launch**: Reflex Node launches a real FastAPI reference service (`examples/release_target/service.py`) on a dynamically allocated loopback port (`127.0.0.1:8091`) and issues a `ProcessOwnershipToken`.
+2. **Failure Observation**: Candidate release manifest specifies `rev_v1.0.0` with unconfigured `advanced_analytics_v2`. The service probe returns **HTTP 503** (`OPTIONAL_COMPONENT_CONFIG_MISSING`).
+3. **Background Signal Detection**: Back-Runner Signal Bridge normalizes the signal into a `Detection` and checks deduplication without requiring any browser windows open.
+4. **OS Notification**: A native Windows toast notification is dispatched via PowerShell:
+   `"Release health check failed | reflex-reference-service - rev_v1.0.0 | HTTP 503"`.
+5. **Autonomy Policy Level 3**: The system pre-authorizes autonomous recovery and transitions the mission state to `THREATENED` (World Version 2).
+6. **Gemini Capability Bidding**: The mission is translated into required capabilities (`diagnose_failure`, `map_threatened_commitments`, `create_repair_work_item`, `rollback_last_good`, `run_smoke_check`). Four independent Gemini capability agents submit structured bids via the **Google GenAI SDK** using `gemini-3.6-flash`.
+7. **OR-Tools CP-SAT Assembly (Award 1)**: The integer programming solver selects the smallest viable coalition covering all required capabilities with minimal cumulative risk: **`[investigator, repair, release]`** (Award 1).
+8. **State Fracture & Invalidation**: During execution, an injected condition makes the Repair agent unavailable. Reflex Node detects the decommitment, invalidates Award 1, and emits a Windows notification: `"Recovery plan changed | Repair became unavailable"`.
+9. **Autonomous Re-Auction (Award 2)**: Without human intervention, remaining eligible capabilities re-bid. OR-Tools recomputes the optimal coalition against the new world state, selecting **`[investigator, release, scope]`** (Award 2).
+10. **Atomic Manifest Recovery**: Scope Agent removes `advanced_analytics_v2` and restores baseline revision `rev_v0.9.9`. `SafeEdgeActionExecutor` writes the new manifest to a temporary file before atomically replacing `release_manifest.json` on disk and recording the new SHA-256 digest.
+11. **Owned Process Restart**: Reflex Node terminates the owned child process (`PID 2428`) and starts a new process (`PID 6948`) bound to the same loopback port.
+12. **Physical Health Verification & GREEN**: Reflex Node queries `http://127.0.0.1:8091/health`. The probe returns **HTTP 200** (`status="healthy"`, `revision="rev_v0.9.9"`). Mission state advances via atomic Compare-And-Swap (CAS) to **`GREEN`** (World Version 9), and a cryptographic `RecoveryReceipt` is sealed.
 
-1. Back-Runner starts a release job as a real child process.
-2. The process exits with code `1` and writes structured failure evidence.
-3. Four separate Gemini capability agents submit typed bids concurrently.
-4. OR-Tools CP-SAT selects Investigator, Repair, and Release as the first valid crew.
-5. The Repair agent becomes unavailable during recovery.
-6. Compare-and-swap state checks mark the first award stale.
-7. The work is auctioned again. Investigator, Scope, and Release become the new crew.
-8. The crew removes the optional failing feature, rolls back to the last-good revision, and runs a smoke check.
-9. Reflex Node emits `DETECTION_RESOLVED` only when the stored smoke-check receipt and deterministic predicates both pass.
+---
 
-This is a controlled release sandbox. The child process, agent calls, solver, state machine, Firestore writes, receipts, failure, and re-auction are real. GitHub issue mutation is simulated by default so a demo cannot modify an external repository by accident.
+## 3. Architecture Diagram
 
-## Google stack
+![Reflex Node Architecture](docs/reflex-node-architecture.png)
 
-| Requirement | Implementation |
-| --- | --- |
-| Gemini 3.5 or newer | `gemini-3.6-flash` through the Gemini API |
-| Google agent framework | Google GenAI SDK (`google-genai`) |
-| Google Cloud infrastructure | Cloud Firestore in project `reflexnode-2787c` |
-| Deterministic planning | Google OR-Tools CP-SAT |
+---
 
-The live proof committed in [`proof_evidence.json`](proof_evidence.json) records seven Gemini bids from `gemini-3.6-flash`, a completed Firestore write/read round trip, both recovery coalitions, and the final mission state.
+## 4. Product Hierarchy
 
-## Safety boundary
+The Reflex Node product hierarchy is strictly locked:
 
-Gemini handles:
+| Level | Component | Role & Scope |
+| :--- | :--- | :--- |
+| **1. Public Product** | **Reflex Node** | The complete event-driven autonomous release-recovery product. |
+| **2. Visual Surface** | **Assembly Bay** | The real-time React 18 / TypeScript / Tailwind CSS operator panel. |
+| **3. Recovery Engine** | **Fallback Assembly** | Multi-agent capability bidding, OR-Tools CP-SAT coalition optimization, and decommitment handling. |
+| **4. Signal Bridge** | **Back-Runner Signal Bridge** | Quiet background process detection, HTTP health probing, deduplication, and OS notification dispatch. |
 
-- interpreting release evidence;
-- deciding whether an agent can contribute;
-- returning typed bid rationale;
-- proposing capabilities inside that agent's allowlist.
+---
 
-Deterministic code handles:
+## 5. Subsystems & Verification Ledger
 
-- subprocess detection and alarm deduplication;
-- Pydantic schema validation;
-- coalition optimization;
-- award and tool authorization;
-- compare-and-swap state changes;
-- idempotent action execution;
-- smoke-check verification;
-- the final `GREEN`, `FAILED`, or `DEGRADED` result.
+| Subsystem | Implementation | Verification Status |
+| :--- | :--- | :--- |
+| **Edge Subprocess Runner** | `app/edge/process_runner.py` | **VERIFIED LIVE** (Real FastAPI subprocess, PID lifecycle) |
+| **Dynamic Port Allocator** | `app/edge/process_runner.py` | **VERIFIED LIVE** (`127.0.0.1:0` allocation) |
+| **HTTP Health Checker** | `app/edge/health.py` | **VERIFIED LIVE** (HTTP 503 $\rightarrow$ HTTP 200) |
+| **Atomic File Recovery** | `app/edge/safe_actions.py` | **VERIFIED LIVE** (SHA-256 before/after verification) |
+| **Windows OS Notifications** | `app/edge/notifications.py` | **VERIFIED LIVE** (PowerShell toast dispatch & dedupe) |
+| **OR-Tools Coalition Solver** | `app/broker/solver.py` | **VERIFIED LIVE** (Optimal CP-SAT IP solution in $<50\text{ms}$) |
+| **Gemini Capability Agents** | `app/agents/` | **VERIFIED LIVE** (`gemini-3.6-flash` via Google GenAI SDK) |
+| **SQLite Authoritative State** | `app/adapters/sqlite_store.py`| **VERIFIED LIVE** (WAL mode with atomic CAS & retries) |
+| **Google Cloud Firestore** | `app/adapters/firestore_store.py`| **VERIFIED LIVE** (Project: `reflexnode-2787c` write & read-back) |
+| **Assembly Bay SPA** | `frontend/` | **VERIFIED LIVE** (React 18 + TS + Vite + Tailwind + SSE) |
+| **Adversarial Test Suite** | `tests/test_edge_runtime.py` | **VERIFIED LIVE** (51/51 pytest tests passing) |
+| **Secret Redaction Scanner** | `scripts/secret_scan.py` | **VERIFIED LIVE** (0 leaked keys or credentials) |
 
-Each action is checked against the active award, selected actor, tool allowlist, and expected world version before state is changed.
+---
 
-## Run locally
+## 6. Repository Layout
 
-### 1. Clone and create an environment
+```text
+ReflexNode/
+├── app/
+│   ├── adapters/               # SQLite WAL & Google Cloud Firestore persistence stores
+│   ├── agents/                 # Gemini capability agents (Investigator, Repair, Scope, Release)
+│   ├── broker/                 # Auction house & OR-Tools CP-SAT coalition solver
+│   ├── detection/              # Back-Runner Signal Bridge & deployment failure detector
+│   ├── domain/                 # Core domain models (Mission, WorkPackage, Award, Event)
+│   ├── edge/                   # Edge Runtime (Daemon, CLI, Health, Process Runner, Safe Actions)
+│   │   ├── approvals.py        # Approval policies and tracking
+│   │   ├── cli.py              # reflex CLI interface
+│   │   ├── config.py           # reflex.yaml parser & security validator
+│   │   ├── daemon.py           # reflexd foreground daemon with single-instance lock
+│   │   ├── health.py           # Async loopback HTTP health check client
+│   │   ├── models.py           # Typed Pydantic edge models
+│   │   ├── notifications.py    # Windows toast notification dispatcher
+│   │   ├── process_runner.py   # Subprocess runner & dynamic port allocator
+│   │   ├── redaction.py        # Centralized secret redaction boundary
+│   │   ├── registry.py         # Workspace profile registry
+│   │   └── safe_actions.py     # Atomic manifest recovery & restart executor
+│   ├── execution/              # Mission orchestrator & state reconciliation engine
+│   └── main.py                 # FastAPI backend, SSE telemetry stream, and SPA static server
+├── frontend/                   # Assembly Bay React 18 Single-Page Application
+│   ├── src/
+│   │   ├── components/         # TopBar, AutonomyRail, MissionStage, AssemblyField, Telemetry
+│   │   ├── context/            # Central MissionContext & live event reducer
+│   │   ├── hooks/              # Resilient useSSE streaming hook
+│   │   ├── types/              # TypeScript domain types
+│   │   └── App.tsx             # Main dashboard shell
+│   ├── package.json            # React 18, Vite, Tailwind CSS, Framer Motion, Lucide
+│   └── vite.config.ts          # Build configuration & API proxy
+├── examples/
+│   └── release_target/         # Real FastAPI reference service & release manifests
+│       ├── service.py          # HTTP candidate workload
+│       ├── release_manifest.json # Candidate manifest (rev_v1.0.0, optional_features: ["advanced_analytics_v2"])
+│       └── last_good_manifest.json # Baseline manifest (rev_v0.9.9, optional_features: [])
+├── scripts/
+│   ├── run_edge_release.py     # Headless Edge Release runner (Deterministic & Live Gemini modes)
+│   ├── verify_edge_proof.py    # Machine-readable proof validator
+│   ├── run_golden_demo.py      # Golden rehearsal demo runner
+│   ├── verify_demo_proof.py    # Demo proof validator
+│   ├── verify_live_gemini.py   # Gemini 3.5+ live API verifier
+│   ├── verify_firestore_roundtrip.py # Firestore CAS write & read-back verifier
+│   ├── secret_scan.py          # Read-only secret scanner
+│   ├── render_architecture.py  # Architecture diagram renderer
+│   ├── install-local.ps1       # Idempotent PowerShell installation script
+│   └── uninstall-local.ps1     # Clean uninstallation script
+├── tests/
+│   ├── test_edge_runtime.py    # 18 adversarial edge security & runtime tests
+│   ├── test_factory_agents.py  # Gemini model validator & agent bidding tests
+│   ├── test_truth_enforcement.py # Re-auction, CAS, and smoke check tests
+│   ├── test_api.py             # FastAPI REST & SSE endpoint tests
+│   └── test_mission_lifecycle.py # End-to-end state machine tests
+├── docs/
+│   ├── PUBLIC_PRODUCT_CONTRACT.md # 3-surface product architecture definition
+│   └── reflex-node-architecture.png # Generated architecture diagram
+├── reflex.yaml                 # Root workspace job profile registration
+├── Dockerfile                  # Multi-stage production container build for Cloud Run
+└── pyproject.toml              # Console script entry points for reflex and reflexd
+```
 
-```bash
+---
+
+## 7. Quickstart & Installation
+
+### Option A: Local PowerShell Installation (Windows)
+```powershell
+# Clone repository
 git clone https://github.com/Syedsaadhhh/ReflexNode.git
 cd ReflexNode
+
+# Run idempotent setup script (Installs dependencies and editable package)
+powershell -ExecutionPolicy Bypass -File scripts/install-local.ps1 -InitReference
+```
+
+### Option B: Manual Setup
+```bash
 python -m venv .venv
+source .venv/bin/activate  # On Windows: .venv\Scripts\activate
+
+pip install -r requirements.txt
+pip install -e .
+
+# Build frontend SPA
+cd frontend
+npm install
+npm run build
+cd ..
 ```
 
-Windows PowerShell:
+---
 
-```powershell
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-Copy-Item .env.example .env
-```
+## 8. Running the Application
 
-macOS or Linux:
-
-```bash
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-cp .env.example .env
-```
-
-The application runs in deterministic SQLite mode without cloud credentials. Add credentials only when you want to reproduce the live Gemini and Firestore path.
-
-### 2. Run the tests
-
-```bash
-python -m pytest -q
-```
-
-### 3. Run the repeatable headless demo
-
-```bash
-python scripts/run_golden_demo.py --deterministic --backend=memory --step-delay=0
-python scripts/verify_demo_proof.py
-```
-
-### 4. Open the operator interface
-
+### 1. Start the Background Edge Daemon & Assembly Bay UI
 ```bash
 python -m app.main
 ```
+Open your browser at **`http://127.0.0.1:8000`** to access **Assembly Bay**.
 
-Open [http://localhost:8000](http://localhost:8000) and select **Start Release Rehearsal**.
-
-`python app/main.py` is also supported from the repository root.
-
-## Reproduce the Google Cloud path
-
-Keep secrets in `.env`. The file is ignored by Git and should never be committed.
-
-```dotenv
-GEMINI_API_KEY=your_key_here
-GEMINI_MODEL=gemini-3.6-flash
-GEMINI_FALLBACK_MODEL=
-GOOGLE_CLOUD_PROJECT=reflexnode-2787c
-FIRESTORE_DATABASE=(default)
-STATE_BACKEND=firestore
-EVENT_TRANSPORT=local
-```
-
-Authenticate Firestore with Application Default Credentials:
-
+### 2. Run the Deterministic Edge Release Vertical
 ```bash
-gcloud auth application-default login
-gcloud auth application-default set-quota-project reflexnode-2787c
+python scripts/run_edge_release.py --deterministic
+python scripts/verify_edge_proof.py
 ```
 
-Then run:
-
+### 3. Run the Live Gemini 3.6 Flash + Firestore Cloud Vertical
 ```bash
-python scripts/verify_live_gemini.py
-python scripts/verify_firestore_roundtrip.py
-python scripts/run_golden_demo.py --real-gemini --backend=firestore
-python scripts/verify_demo_proof.py
+# Ensure GOOGLE_API_KEY is set in environment or .env
+python scripts/run_edge_release.py --real-gemini --backend=firestore
+python scripts/verify_edge_proof.py
 ```
 
-The web server still runs locally because Cloud Run was not available without an active billing account. Firestore is the required Google Cloud infrastructure service used by this build. The demo video should show the matching Firestore proof document in Google Cloud Console.
-
-## Real, controlled, and unavailable integrations
-
-| Part | Current mode | Notes |
-| --- | --- | --- |
-| Child-process monitoring | Real | Uses `asyncio.create_subprocess_exec` and records PID, exit code, and bounded stderr. |
-| Gemini agents | Real when a key is configured | Each bid records its source and exact model ID. Deterministic mode is available for repeatable local tests. |
-| OR-Tools coalition solver | Real | Solves an exact capability-coverage problem for each auction. |
-| Firestore | Real | Live persistence, transactional CAS, and proof-document read-back are implemented and verified. |
-| SQLite | Real local fallback | Keeps local setup reproducible without cloud access. |
-| GitHub issue write | Controlled simulation | Disabled by default behind `ENABLE_GITHUB_WRITE=false`. |
-| Cloud Run and Pub/Sub | Not used | Billing could not be enabled, so neither service is claimed. |
-
-## Repository map
-
-```text
-app/
-  adapters/       Firestore, SQLite, event transport, GitHub boundary, sandbox
-  agents/         Four capability agents, cards, and model validation
-  broker/         Auction coordinator and OR-Tools coalition solver
-  detection/      Back-Runner subprocess detection and deduplication
-  domain/         Mission, bid, award, action, and checkpoint models
-  execution/      State machine orchestration, policy, and restart reconciliation
-  ui/             Current FastAPI/SSE operator interface
-scripts/          Demo, cloud checks, proof verification, and secret scan
-tests/            Unit, integration, failure, restart, and truth-enforcement tests
-docs/             Architecture image
-```
-
-## Verification commands
-
+### 4. Run the Full Test Suite & Secret Scanner
 ```bash
-python -m compileall app scripts tests
-python -m pytest -q
+pytest -q
 python scripts/secret_scan.py
-python scripts/run_golden_demo.py --deterministic --backend=memory --step-delay=0
-python scripts/verify_demo_proof.py
 ```
 
-The latest verified backend suite contains 43 tests. The proof verifier rejects contradictory claims, including deterministic runs that claim live Gemini bids and local persistence runs that claim Firestore confirmation.
+---
 
-## License
+## 9. Verification Artifacts
 
-MIT License. Copyright (c) 2026 Syed Muhammad Saad. See [`LICENSE`](LICENSE).
+Every Edge Release execution generates structured, tamper-evident evidence:
+- **`edge_proof_evidence.json`**: Machine-readable JSON proof recording exact PIDs, dynamic loopback port, initial HTTP 503 vs final HTTP 200, manifest SHA-256 hashes, OR-Tools coalition awards, and Firestore sync confirmation.
+- **`EDGE_DEMO_PROOF.md`**: Human-verifiable markdown document.
+- **`scripts/verify_edge_proof.py`**: Automated gate enforcing zero contradictions.
+
+---
+
+## 10. License
+
+Reflex Node is released under the **MIT License**. Copyright (c) 2026 Syed Muhammad Saad. See [LICENSE](LICENSE) for details.

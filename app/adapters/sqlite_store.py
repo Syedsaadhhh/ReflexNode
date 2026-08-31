@@ -143,39 +143,55 @@ class SQLiteStore(MissionRepository, EventRepository, ActionRepository, Checkpoi
             if self._persistent_conn is None:
                 conn.close()
 
-    def save_mission(self, mission: Mission) -> None:
-        with self._lock:
+    def _execute_write(self, op):
+        for attempt in range(5):
             conn = self._get_connection()
             try:
                 with conn:
-                    conn.execute("""
-                        INSERT INTO missions (
-                            id, deadline, status, world_version, required_predicates,
-                            optional_features, current_revision, last_good_revision, data_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(id) DO UPDATE SET
-                            deadline=excluded.deadline,
-                            status=excluded.status,
-                            world_version=excluded.world_version,
-                            required_predicates=excluded.required_predicates,
-                            optional_features=excluded.optional_features,
-                            current_revision=excluded.current_revision,
-                            last_good_revision=excluded.last_good_revision,
-                            data_json=excluded.data_json
-                    """, (
-                        mission.id,
-                        mission.deadline,
-                        mission.status.value,
-                        mission.world_version,
-                        json.dumps(mission.required_predicates),
-                        json.dumps(mission.optional_features),
-                        mission.current_revision,
-                        mission.last_good_revision,
-                        mission.model_dump_json(),
-                    ))
+                    return op(conn)
+            except sqlite3.OperationalError as e:
+                err_str = str(e).lower()
+                if any(k in err_str for k in ["readonly", "locked", "busy", "unable to open"]):
+                    if attempt < 4:
+                        time.sleep(0.1 * (2 ** attempt))
+                        continue
+                raise
             finally:
                 if self._persistent_conn is None:
-                    conn.close()
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+    def save_mission(self, mission: Mission) -> None:
+        with self._lock:
+            def _op(conn):
+                conn.execute("""
+                    INSERT INTO missions (
+                        id, deadline, status, world_version, required_predicates,
+                        optional_features, current_revision, last_good_revision, data_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        deadline=excluded.deadline,
+                        status=excluded.status,
+                        world_version=excluded.world_version,
+                        required_predicates=excluded.required_predicates,
+                        optional_features=excluded.optional_features,
+                        current_revision=excluded.current_revision,
+                        last_good_revision=excluded.last_good_revision,
+                        data_json=excluded.data_json
+                """, (
+                    mission.id,
+                    mission.deadline,
+                    mission.status.value,
+                    mission.world_version,
+                    json.dumps(mission.required_predicates),
+                    json.dumps(mission.optional_features),
+                    mission.current_revision,
+                    mission.last_good_revision,
+                    mission.model_dump_json(),
+                ))
+            self._execute_write(_op)
 
     def get_mission(self, mission_id: str) -> Optional[Mission]:
         with self._lock:
@@ -192,50 +208,20 @@ class SQLiteStore(MissionRepository, EventRepository, ActionRepository, Checkpoi
 
     def compare_and_swap(self, mission: Mission, expected_version: int) -> bool:
         with self._lock:
-            conn = self._get_connection()
-            try:
-                with conn:
-                    cursor = conn.execute(
-                        "SELECT world_version FROM missions WHERE id = ?",
-                        (mission.id,)
-                    )
-                    row = cursor.fetchone()
-                    if row is None:
-                        # Insert new
-                        conn.execute("""
-                            INSERT INTO missions (
-                                id, deadline, status, world_version, required_predicates,
-                                optional_features, current_revision, last_good_revision, data_json
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """, (
-                            mission.id,
-                            mission.deadline,
-                            mission.status.value,
-                            mission.world_version,
-                            json.dumps(mission.required_predicates),
-                            json.dumps(mission.optional_features),
-                            mission.current_revision,
-                            mission.last_good_revision,
-                            mission.model_dump_json(),
-                        ))
-                        return True
-                    
-                    current_ver = row["world_version"]
-                    if current_ver != expected_version:
-                        return False
-                    
+            def _op(conn):
+                cursor = conn.execute(
+                    "SELECT world_version FROM missions WHERE id = ?",
+                    (mission.id,)
+                )
+                row = cursor.fetchone()
+                if row is None:
                     conn.execute("""
-                        UPDATE missions SET
-                            deadline=?,
-                            status=?,
-                            world_version=?,
-                            required_predicates=?,
-                            optional_features=?,
-                            current_revision=?,
-                            last_good_revision=?,
-                            data_json=?
-                        WHERE id=? AND world_version=?
+                        INSERT INTO missions (
+                            id, deadline, status, world_version, required_predicates,
+                            optional_features, current_revision, last_good_revision, data_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, (
+                        mission.id,
                         mission.deadline,
                         mission.status.value,
                         mission.world_version,
@@ -244,33 +230,54 @@ class SQLiteStore(MissionRepository, EventRepository, ActionRepository, Checkpoi
                         mission.current_revision,
                         mission.last_good_revision,
                         mission.model_dump_json(),
-                        mission.id,
-                        expected_version,
                     ))
                     return True
-            finally:
-                if self._persistent_conn is None:
-                    conn.close()
+                
+                current_ver = row["world_version"]
+                if current_ver != expected_version:
+                    return False
+                
+                conn.execute("""
+                    UPDATE missions SET
+                        deadline=?,
+                        status=?,
+                        world_version=?,
+                        required_predicates=?,
+                        optional_features=?,
+                        current_revision=?,
+                        last_good_revision=?,
+                        data_json=?
+                    WHERE id=? AND world_version=?
+                """, (
+                    mission.deadline,
+                    mission.status.value,
+                    mission.world_version,
+                    json.dumps(mission.required_predicates),
+                    json.dumps(mission.optional_features),
+                    mission.current_revision,
+                    mission.last_good_revision,
+                    mission.model_dump_json(),
+                    mission.id,
+                    expected_version,
+                ))
+                return True
+            return self._execute_write(_op)
 
     def append_event(self, event: Event) -> None:
         with self._lock:
-            conn = self._get_connection()
-            try:
-                with conn:
-                    conn.execute("""
-                        INSERT OR REPLACE INTO events (id, type, mission_id, payload, created_at, trace_id)
-                        VALUES (?, ?, ?, ?, ?, ?)
-                    """, (
-                        event.id,
-                        event.type,
-                        event.mission_id,
-                        json.dumps(event.payload),
-                        event.created_at,
-                        event.trace_id,
-                    ))
-            finally:
-                if self._persistent_conn is None:
-                    conn.close()
+            def _op(conn):
+                conn.execute("""
+                    INSERT OR REPLACE INTO events (id, type, mission_id, payload, created_at, trace_id)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                """, (
+                    event.id,
+                    event.type,
+                    event.mission_id,
+                    json.dumps(event.payload),
+                    event.created_at,
+                    event.trace_id,
+                ))
+            self._execute_write(_op)
 
     def get_events(self, mission_id: str, limit: int = 200) -> List[Event]:
         with self._lock:
@@ -300,33 +307,29 @@ class SQLiteStore(MissionRepository, EventRepository, ActionRepository, Checkpoi
 
     def save_action(self, action: Action) -> None:
         with self._lock:
-            conn = self._get_connection()
-            try:
-                with conn:
-                    conn.execute("""
-                        INSERT INTO actions (
-                            id, award_id, actor_agent_id, tool, args_hash,
-                            idempotency_key, status, before_json, after_json, receipt_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(idempotency_key) DO UPDATE SET
-                            status=excluded.status,
-                            after_json=excluded.after_json,
-                            receipt_json=excluded.receipt_json
-                    """, (
-                        action.id,
-                        action.award_id,
-                        action.actor_agent_id,
-                        action.tool,
-                        action.args_hash,
-                        action.idempotency_key,
-                        action.status.value,
-                        json.dumps(action.before),
-                        json.dumps(action.after),
-                        json.dumps(action.receipt),
-                    ))
-            finally:
-                if self._persistent_conn is None:
-                    conn.close()
+            def _op(conn):
+                conn.execute("""
+                    INSERT INTO actions (
+                        id, award_id, actor_agent_id, tool, args_hash,
+                        idempotency_key, status, before_json, after_json, receipt_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(idempotency_key) DO UPDATE SET
+                        status=excluded.status,
+                        after_json=excluded.after_json,
+                        receipt_json=excluded.receipt_json
+                """, (
+                    action.id,
+                    action.award_id,
+                    action.actor_agent_id,
+                    action.tool,
+                    action.args_hash,
+                    action.idempotency_key,
+                    action.status.value,
+                    json.dumps(action.before),
+                    json.dumps(action.after),
+                    json.dumps(action.receipt),
+                ))
+            self._execute_write(_op)
 
     def get_action_by_idempotency_key(self, idempotency_key: str) -> Optional[Action]:
         with self._lock:
@@ -388,29 +391,25 @@ class SQLiteStore(MissionRepository, EventRepository, ActionRepository, Checkpoi
 
     def save_checkpoint(self, checkpoint: Checkpoint) -> None:
         with self._lock:
-            conn = self._get_connection()
-            try:
-                with conn:
-                    conn.execute("""
-                        INSERT INTO checkpoints (
-                            mission_id, last_event_id, pending_action_ids,
-                            completed_idempotency_keys, updated_at
-                        ) VALUES (?, ?, ?, ?, ?)
-                        ON CONFLICT(mission_id) DO UPDATE SET
-                            last_event_id=excluded.last_event_id,
-                            pending_action_ids=excluded.pending_action_ids,
-                            completed_idempotency_keys=excluded.completed_idempotency_keys,
-                            updated_at=excluded.updated_at
-                    """, (
-                        checkpoint.mission_id,
-                        checkpoint.last_event_id,
-                        json.dumps(checkpoint.pending_action_ids),
-                        json.dumps(checkpoint.completed_idempotency_keys),
-                        checkpoint.updated_at,
-                    ))
-            finally:
-                if self._persistent_conn is None:
-                    conn.close()
+            def _op(conn):
+                conn.execute("""
+                    INSERT INTO checkpoints (
+                        mission_id, last_event_id, pending_action_ids,
+                        completed_idempotency_keys, updated_at
+                    ) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(mission_id) DO UPDATE SET
+                        last_event_id=excluded.last_event_id,
+                        pending_action_ids=excluded.pending_action_ids,
+                        completed_idempotency_keys=excluded.completed_idempotency_keys,
+                        updated_at=excluded.updated_at
+                """, (
+                    checkpoint.mission_id,
+                    checkpoint.last_event_id,
+                    json.dumps(checkpoint.pending_action_ids),
+                    json.dumps(checkpoint.completed_idempotency_keys),
+                    checkpoint.updated_at,
+                ))
+            self._execute_write(_op)
 
     def get_checkpoint(self, mission_id: str) -> Optional[Checkpoint]:
         with self._lock:

@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
+from typing import AsyncGenerator, Optional, List
 
 # Support both documented launch styles from the repository root:
 #   python -m app.main
@@ -14,7 +14,7 @@ from typing import AsyncGenerator
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, HTTPException, status
 from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -47,6 +47,8 @@ from app.agents.factory import AgentFactory
 from app.execution.orchestrator import MissionOrchestrator
 from app.detection.backrunner import BackRunnerBridge
 from app.domain.models import Event
+from app.edge.registry import ProfileRegistry
+from app.edge.notifications import NotificationAdapter
 
 # Composition Root: select persistence backend
 if STATE_BACKEND == "firestore":
@@ -63,6 +65,7 @@ agent_factory = AgentFactory(
 )
 sandbox = OpsSandbox()
 github_adapter = GitHubIssueAdapter()
+notification_adapter = NotificationAdapter()
 
 orchestrator = MissionOrchestrator(
     store=store,
@@ -77,10 +80,15 @@ backrunner = BackRunnerBridge(
     orchestrator=orchestrator,
     autonomy_level=3,
     cooldown_seconds=30.0,
+    notification_adapter=notification_adapter,
 )
 
+# Edge registry
+edge_registry = ProfileRegistry()
+
 # Active demo background task reference
-_demo_task: asyncio.Task = None
+_demo_task: Optional[asyncio.Task] = None
+_edge_task: Optional[asyncio.Task] = None
 
 
 @asynccontextmanager
@@ -137,14 +145,118 @@ async def health_check():
     }
 
 
+# =========================================================================
+# Production Frontend Static Serving (Assembly Bay SPA)
+# =========================================================================
+
+FRONTEND_DIST = BASE_DIR / "frontend" / "dist"
+if (FRONTEND_DIST / "assets").exists():
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST / "assets")), name="assets")
+
+
 @app.get("/", response_class=HTMLResponse)
 async def serve_ui():
+    if (FRONTEND_DIST / "index.html").exists():
+        return HTMLResponse(content=(FRONTEND_DIST / "index.html").read_text(encoding="utf-8"))
     ui_path = BASE_DIR / "app" / "ui" / "index.html"
     if ui_path.exists():
-        with open(ui_path, "r", encoding="utf-8") as f:
-            return HTMLResponse(content=f.read())
+        return HTMLResponse(content=ui_path.read_text(encoding="utf-8"))
     return HTMLResponse(f"<h1>{PRODUCT_NAME} UI not found</h1>", status_code=404)
 
+
+
+# =========================================================================
+# Edge Runtime APIs (Assembly Bay Control Surface)
+# =========================================================================
+
+@app.get("/api/edge/status")
+async def get_edge_status():
+    """Returns Edge Runtime daemon status, registered profiles, and last mission."""
+    lock_file = BASE_DIR / "reflexd.lock"
+    daemon_running = False
+    daemon_pid = None
+    if lock_file.exists():
+        try:
+            daemon_pid = int(lock_file.read_text().strip())
+            daemon_running = True
+        except Exception:
+            pass
+
+    profiles = edge_registry.list_profiles()
+    enabled_profiles = [p.id for p in profiles if p.enabled]
+    last_mission_id = orchestrator.active_mission_id or "mission_seeded_001"
+    last_mission = store.get_mission(last_mission_id)
+
+    return {
+        "daemon_active": daemon_running,
+        "daemon_pid": daemon_pid,
+        "api_url": "http://127.0.0.1:8000",
+        "registered_profiles_count": len(profiles),
+        "enabled_profiles": enabled_profiles,
+        "last_mission_id": last_mission_id,
+        "last_mission_status": last_mission.status.value if last_mission else "UNKNOWN",
+        "backrunner_status": backrunner.status.value,
+    }
+
+
+@app.get("/api/edge/profiles")
+async def get_edge_profiles():
+    """Lists registered job profiles."""
+    return [p.model_dump() for p in edge_registry.list_profiles()]
+
+
+@app.post("/api/edge/profiles/{profile_id}/run")
+async def run_edge_profile(profile_id: str):
+    """Executes the prevalidated job profile release workflow."""
+    global _edge_task
+    profile = edge_registry.get_profile(profile_id)
+    if not profile:
+        raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found.")
+    if not profile.enabled:
+        raise HTTPException(status_code=400, detail=f"Profile '{profile_id}' is disabled.")
+
+    mission_id = f"mission_edge_{int(time.time())}"
+    orchestrator.seed_initial_mission(mission_id)
+    backrunner.deduplicator.clear()
+    backrunner.resume()
+
+    if _edge_task and not _edge_task.done():
+        _edge_task.cancel()
+
+    _edge_task = asyncio.create_task(
+        backrunner.run_edge_release(
+            profile_id=profile_id,
+            mission_id=mission_id,
+            pace_delay=0.4,
+        )
+    )
+
+    return {
+        "status": "EDGE_RELEASE_STARTED",
+        "profile_id": profile_id,
+        "mission_id": mission_id,
+        "message": f"Edge release workflow launched for profile '{profile_id}'.",
+    }
+
+
+@app.post("/api/edge/profiles/{profile_id}/pause")
+async def pause_edge_profile(profile_id: str):
+    if edge_registry.disable_profile(profile_id):
+        return {"status": "PAUSED", "profile_id": profile_id}
+    raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found.")
+
+
+@app.post("/api/edge/profiles/{profile_id}/resume")
+async def resume_edge_profile(profile_id: str):
+    if edge_registry.enable_profile(profile_id):
+        return {"status": "ENABLED", "profile_id": profile_id}
+    raise HTTPException(status_code=404, detail=f"Profile '{profile_id}' not found.")
+
+
+# =========================================================================
+# Missions & Telemetry APIs
+# =========================================================================
 
 @app.get("/api/missions/current")
 async def get_current_mission():
@@ -165,9 +277,23 @@ async def get_current_mission():
     }
 
 
+@app.get("/api/missions/{mission_id}")
+async def get_mission_by_id(mission_id: str):
+    mission = store.get_mission(mission_id)
+    if not mission:
+        raise HTTPException(status_code=404, detail=f"Mission '{mission_id}' not found.")
+    return mission.model_dump()
+
+
 @app.get("/api/missions/current/events")
 async def get_current_events():
     mission_id = orchestrator.active_mission_id or "mission_seeded_001"
+    events = store.get_events(mission_id, limit=200)
+    return [e.model_dump() for e in events]
+
+
+@app.get("/api/missions/{mission_id}/events")
+async def get_events_by_mission_id(mission_id: str):
     events = store.get_events(mission_id, limit=200)
     return [e.model_dump() for e in events]
 
@@ -209,6 +335,10 @@ async def sse_stream(request: Request):
         }
     )
 
+
+# =========================================================================
+# Legacy Rehearsal Profile APIs (Secondary / Regression Profile)
+# =========================================================================
 
 @app.post("/api/demo/start-release-rehearsal")
 async def start_release_rehearsal():
@@ -288,4 +418,7 @@ async def restart_worker():
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=False)
+    port = int(os.environ.get("PORT", 8000))
+    host = os.environ.get("HOST", "127.0.0.1")
+    uvicorn.run(app, host=host, port=port, log_level="info")
+

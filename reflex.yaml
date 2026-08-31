@@ -1,0 +1,37 @@
+version: 1
+workspace:
+  id: reflex-reference-service
+  root: examples/release_target
+
+profiles:
+  local-release:
+    type: local_service_release
+    description: "Monitors and recovers local FastAPI reference service release"
+    start_argv:
+      - python
+      - service.py
+      - --manifest
+      - release_manifest.json
+      - --port
+      - "${REFLEX_ASSIGNED_PORT}"
+    health:
+      url: "http://127.0.0.1:${REFLEX_ASSIGNED_PORT}/health"
+      timeout_seconds: 10
+      healthy_status: 200
+    triggers:
+      nonzero_exit: true
+      unhealthy_http: true
+      timeout: true
+    recovery:
+      last_good_manifest: last_good_manifest.json
+      mutable_manifest: release_manifest.json
+      max_attempts: 2
+    permissions:
+      automatic:
+        - inspect_bounded_process_output
+        - read_release_manifest
+        - run_health_check
+        - restore_allowlisted_manifest
+        - restart_owned_process
+        - write_recovery_receipt
+      approval_required: []
